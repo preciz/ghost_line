@@ -93,7 +93,8 @@ defmodule GhostLine.MixProject do
     [
       {:floki, "~> 0.37", optional: true},
       {:ex_doc, "~> 0.40", only: :dev, runtime: false},
-      {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
+      {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
+      {:stream_data, "~> 1.2", only: :test}
     ]
   end
 
