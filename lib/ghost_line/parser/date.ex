@@ -3,6 +3,7 @@ defmodule GhostLine.Parser.Date do
 
   alias Floki.Selector.Parser, as: SelectorParser
   alias GhostLine.Date, as: DateHelpers
+  alias GhostLine.Parser
 
   def parse_rule!({:date_from, meta, [selector, opts]}, file, date_formats)
       when is_binary(selector) and is_list(opts) do
@@ -22,18 +23,28 @@ defmodule GhostLine.Parser.Date do
     }
   end
 
-  def parse_rule!({:date_from_json, meta, [selector, opts]}, file, _date_formats)
+  def parse_rule!({:date_from_json, meta, [selector, opts]}, file, date_formats)
       when is_binary(selector) and is_list(opts) do
     ensure_floki!(file, meta)
 
     options!(
       opts,
-      [:id_field, :date_field, :path_prefix, :path_pattern, :object_path, :id_prefix, :match],
+      [
+        :id_field,
+        :date_field,
+        :format,
+        :path_prefix,
+        :path_pattern,
+        :object_path,
+        :id_prefix,
+        :match
+      ],
       meta,
       file
     )
 
     object_path = object_path!(Keyword.get(opts, :object_path), meta, file)
+    format = resolve_format!(Keyword.get(opts, :format, :iso8601), date_formats, meta, file)
 
     id_field =
       if Keyword.has_key?(opts, :id_field), do: required_string!(opts, :id_field, meta, file)
@@ -64,6 +75,7 @@ defmodule GhostLine.Parser.Date do
         id_prefix: id_prefix,
         id_field: id_field,
         date_fields: date_fields!(opts, meta, file),
+        format: format,
         match: optional_match!(opts, meta, file)
       }
     }
@@ -93,7 +105,7 @@ defmodule GhostLine.Parser.Date do
           |> Enum.uniq()
           |> Enum.map_join(", ", &inspect/1)
 
-        error!(file, meta, "date_from requires format from: #{allowed}")
+        error!(file, meta, "date rule requires format from: #{allowed}")
     end
   end
 
@@ -115,49 +127,21 @@ defmodule GhostLine.Parser.Date do
   end
 
   defp id_path_pattern!(value, meta, file) do
-    case compile_regex(value) do
-      {:ok, pattern} ->
-        if "id" in Regex.names(pattern) do
-          pattern
-        else
-          error!(file, meta, "path_pattern requires a named id capture")
-        end
+    pattern = Parser.sigil_regex!(value, "path_pattern", meta, file)
 
-      {:error, reason} ->
-        error!(file, meta, "invalid path_pattern: #{reason}")
+    if "id" in Regex.names(pattern) do
+      pattern
+    else
+      error!(file, meta, "path_pattern requires a named id capture")
     end
   end
 
   defp optional_regex!(opts, key, meta, file) do
     case Keyword.fetch(opts, key) do
-      :error ->
-        nil
-
-      {:ok, value} ->
-        case compile_regex(value) do
-          {:ok, pattern} -> pattern
-          {:error, reason} -> error!(file, meta, "invalid #{key}: #{reason}")
-        end
+      :error -> nil
+      {:ok, value} -> Parser.sigil_regex!(value, Atom.to_string(key), meta, file)
     end
   end
-
-  defp compile_regex(value) when is_binary(value) and value != "" do
-    case Regex.compile(value) do
-      {:ok, pattern} -> {:ok, pattern}
-      {:error, {reason, _pos}} -> {:error, reason}
-    end
-  end
-
-  defp compile_regex({:sigil_r, _, [{:<<>>, _, [source]}, flags]})
-       when is_binary(source) and is_list(flags) do
-    case Regex.compile(source, List.to_string(flags)) do
-      {:ok, pattern} -> {:ok, pattern}
-      {:error, {reason, _pos}} -> {:error, reason}
-    end
-  end
-
-  defp compile_regex(_value),
-    do: {:error, "expected a non-empty literal regex string or ~r sigil"}
 
   defp optional_string!(opts, key, meta, file) do
     case Keyword.fetch(opts, key) do
@@ -209,22 +193,36 @@ defmodule GhostLine.Parser.Date do
         []
 
       {:ok, {:%{}, _, pairs}} when pairs != [] ->
-        if Enum.all?(pairs, &valid_match_pair?/1) do
-          pairs
-        else
-          error!(file, meta, "match expects a non-empty literal map of non-empty strings")
-        end
+        Enum.map(pairs, &decode_match_pair!(&1, meta, file))
 
       _ ->
-        error!(file, meta, "match expects a non-empty literal map of non-empty strings")
+        error!(
+          file,
+          meta,
+          "match expects a non-empty literal map of string keys to string, boolean, or number values"
+        )
     end
   end
 
-  defp valid_match_pair?({key, value})
-       when is_binary(key) and key != "" and is_binary(value) and value != "",
-       do: true
+  defp decode_match_pair!({key, value}, _meta, _file)
+       when is_binary(key) and key != "" and
+              ((is_binary(value) and value != "") or is_boolean(value) or is_integer(value) or
+                 is_float(value)) do
+    {key, value}
+  end
 
-  defp valid_match_pair?(_pair), do: false
+  defp decode_match_pair!({key, {:-, _, [value]}}, _meta, _file)
+       when is_binary(key) and key != "" and (is_integer(value) or is_float(value)) do
+    {key, -value}
+  end
+
+  defp decode_match_pair!(_pair, meta, file) do
+    error!(
+      file,
+      meta,
+      "match expects a non-empty literal map of string keys to string, boolean, or number values"
+    )
+  end
 
   if Code.ensure_loaded?(Floki) do
     defp selector!(selector, meta, file) do

@@ -1,7 +1,7 @@
 if Code.ensure_loaded?(Floki) do
   defmodule GhostLine.Date.JSON do
     @moduledoc """
-    Reads ISO dates from JSON objects selected by an explicit key path and optional filters.
+    Reads dates from JSON objects selected by an explicit key path and optional filters.
 
     String path segments select object keys. `:*` selects the immediate values of
     an object or array. Paths never search descendants implicitly.
@@ -10,29 +10,36 @@ if Code.ensure_loaded?(Floki) do
     alias GhostLine.Date, as: DateHelpers
 
     @doc false
-    def date(html_tree, path, %{id_field: id_field} = rule, path_pattern, min_year)
+    def date(
+          html_tree,
+          path,
+          %{id_field: id_field} = rule,
+          path_pattern,
+          min_year,
+          allow_future?
+        )
         when is_binary(id_field) and is_binary(path) do
       case Regex.run(path_pattern, path, capture: ["id"]) do
         [id] when id != "" ->
           id = if rule.id_prefix, do: rule.id_prefix <> id, else: id
-          extract_date(html_tree, rule, [{id_field, id} | rule.match], min_year)
+          extract_date(html_tree, rule, [{id_field, id} | rule.match], min_year, allow_future?)
 
         _ ->
           nil
       end
     end
 
-    def date(html_tree, _path, %{id_field: nil} = rule, _path_pattern, min_year) do
-      extract_date(html_tree, rule, rule.match, min_year)
+    def date(html_tree, _path, %{id_field: nil} = rule, _path_pattern, min_year, allow_future?) do
+      extract_date(html_tree, rule, rule.match, min_year, allow_future?)
     end
 
-    def date(_html_tree, _path, _rule, _path_pattern, _min_year), do: nil
+    def date(_html_tree, _path, _rule, _path_pattern, _min_year, _allow_future?), do: nil
 
-    defp extract_date(html_tree, rule, match_fields, min_year) do
+    defp extract_date(html_tree, rule, match_fields, min_year, allow_future?) do
       html_tree
       |> Floki.find(rule.selectors)
       |> Enum.flat_map(&matching_objects(&1, rule.object_path, match_fields))
-      |> pick_date(rule.date_fields, min_year)
+      |> pick_date(rule.date_fields, rule.format, min_year, allow_future?)
     end
 
     defp matching_objects(element, path, match_fields) do
@@ -63,25 +70,31 @@ if Code.ensure_loaded?(Floki) do
       Map.get(object, key) == value and matches_fields?(object, rest)
     end
 
-    defp pick_date([], _fields, _min_year), do: nil
+    defp pick_date([], _fields, _format, _min_year, _allow_future?), do: nil
 
-    defp pick_date([object], [field | rest], min_year) do
+    defp pick_date([object], [field | rest], format, min_year, allow_future?) do
       case Map.get(object, field) do
-        nil -> pick_date([object], rest, min_year)
-        value -> DateHelpers.parse_iso_date(value, min_year)
+        nil -> pick_date([object], rest, format, min_year, allow_future?)
+        value -> parse_value(value, format, min_year, allow_future?)
       end
     end
 
-    defp pick_date(objects, [field | rest], min_year) do
+    defp pick_date(objects, [field | rest], format, min_year, allow_future?) do
       values = Enum.map(objects, &Map.get(&1, field))
 
       if Enum.all?(values, &is_nil/1) do
-        pick_date(objects, rest, min_year)
+        pick_date(objects, rest, format, min_year, allow_future?)
       else
-        DateHelpers.unique_iso_date(values, min_year)
+        DateHelpers.unique_date(values, format, min_year, allow_future?)
       end
     end
 
-    defp pick_date(_objects, [], _min_year), do: nil
+    defp pick_date(_objects, [], _format, _min_year, _allow_future?), do: nil
+
+    defp parse_value(value, :iso8601, min_year, allow_future?),
+      do: DateHelpers.parse_iso_date(value, min_year, allow_future?)
+
+    defp parse_value(value, format, min_year, allow_future?),
+      do: DateHelpers.parse(value, format, min_year, allow_future?)
   end
 end

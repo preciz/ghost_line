@@ -9,7 +9,7 @@ defmodule GhostLine.Date do
   * `:ymd` — `YYYY/M/D` or `YYYY.M.D`
 
   For localized month names (such as German, English, or French), pass custom
-  format parsers via `date_formats:` and use `parse_month_name/3`:
+  format parsers via `date_formats:` and use `parse_month_name/4`:
 
       @german_months %{
         "januar" => 1, "februar" => 2, "märz" => 3, "april" => 4,
@@ -19,8 +19,8 @@ defmodule GhostLine.Date do
 
       def parse_dmy_de(value), do: GhostLine.Date.parse_month_name(value, @german_months)
 
-  Dates before `min_year` (default `1990`), future dates, and invalid calendar
-  dates return `nil`.
+  Dates before `min_year` (default `1990`), future dates (unless
+  `allow_future_dates: true`), and invalid calendar dates return `nil`.
   """
 
   @default_min_year 1990
@@ -46,7 +46,7 @@ defmodule GhostLine.Date do
 
   if Code.ensure_loaded?(Floki) do
     @doc false
-    def extract(html_tree, selectors, attribute, format, value_pattern, min_year) do
+    def extract(html_tree, selectors, attribute, format, value_pattern, min_year, allow_future?) do
       html_tree
       |> Floki.find(selectors)
       |> Enum.find_value(fn element ->
@@ -57,7 +57,7 @@ defmodule GhostLine.Date do
           end
 
         if is_nil(value_pattern) or (is_binary(value) and Regex.match?(value_pattern, value)) do
-          parse(value, format, min_year)
+          parse(value, format, min_year, allow_future?)
         end
       end)
     end
@@ -76,18 +76,36 @@ defmodule GhostLine.Date do
   @doc """
   Parses an ISO-8601 date or timestamp string, keeping the publisher's calendar day.
   """
-  @spec parse_iso_date(term(), integer()) :: Date.t() | nil
-  def parse_iso_date(value, min_year \\ @default_min_year) do
-    value |> parse_iso_value() |> valid_date_struct(min_year)
+  @spec parse_iso_date(term(), integer(), boolean()) :: Date.t() | nil
+  def parse_iso_date(value, min_year \\ @default_min_year, allow_future? \\ false) do
+    value |> parse_iso_value() |> valid_date_struct(min_year, allow_future?)
   end
 
   @doc """
-  Returns the date only when every value in `values` resolves to the exact same valid date.
+  Returns the date only when every value in `values` resolves to the exact same valid ISO-8601 date.
   """
-  @spec unique_iso_date([term()], integer()) :: Date.t() | nil
-  def unique_iso_date(values, min_year \\ @default_min_year) do
+  @spec unique_iso_date([term()], integer(), boolean()) :: Date.t() | nil
+  def unique_iso_date(values, min_year \\ @default_min_year, allow_future? \\ false) do
     case values |> Enum.map(&parse_iso_value/1) |> Enum.uniq() do
-      [date] -> valid_date_struct(date, min_year)
+      [date] -> valid_date_struct(date, min_year, allow_future?)
+      _ -> nil
+    end
+  end
+
+  @doc """
+  Returns the date only when every value in `values` resolves to the exact same valid date
+  under `format`.
+  """
+  @spec unique_date([term()], atom() | {module(), atom()}, integer(), boolean()) :: Date.t() | nil
+  def unique_date(values, format, min_year \\ @default_min_year, allow_future? \\ false)
+
+  def unique_date(values, :iso8601, min_year, allow_future?) do
+    unique_iso_date(values, min_year, allow_future?)
+  end
+
+  def unique_date(values, format, min_year, allow_future?) do
+    case values |> Enum.map(&parse(&1, format, min_year, allow_future?)) |> Enum.uniq() do
+      [%Date{} = date] -> date
       _ -> nil
     end
   end
@@ -98,76 +116,94 @@ defmodule GhostLine.Date do
   Supports both day-first (`"3. März 2025"`, `"14 Feb 2025"`) and month-first
   (`"March 5, 2025"`, `"Feb. 14, 2025"`) forms.
   """
-  @spec parse_month_name(term(), %{optional(String.t()) => 1..12}, integer()) :: Date.t() | nil
-  def parse_month_name(value, months, min_year \\ @default_min_year)
+  @spec parse_month_name(term(), %{optional(String.t()) => 1..12}, integer(), boolean()) ::
+          Date.t() | nil
+  def parse_month_name(value, months, min_year \\ @default_min_year, allow_future? \\ false)
 
-  def parse_month_name(value, months, min_year) when is_binary(value) and is_map(months) do
-    scan_month_matches(@dmy_word_regex, value, months, min_year, fn [d, m, y] -> {y, m, d} end) ||
-      scan_month_matches(@mdy_word_regex, value, months, min_year, fn [m, d, y] -> {y, m, d} end)
+  def parse_month_name(value, months, min_year, allow_future?)
+      when is_binary(value) and is_map(months) do
+    scan_month_matches(
+      @dmy_word_regex,
+      value,
+      months,
+      min_year,
+      allow_future?,
+      fn [d, m, y] -> {y, m, d} end
+    ) ||
+      scan_month_matches(
+        @mdy_word_regex,
+        value,
+        months,
+        min_year,
+        allow_future?,
+        fn [m, d, y] -> {y, m, d} end
+      )
   end
 
-  def parse_month_name(_value, _months, _min_year), do: nil
+  def parse_month_name(_value, _months, _min_year, _allow_future?), do: nil
 
   @doc """
   Parses a date string with a built-in format atom or custom `{module, function}` parser.
   """
-  @spec parse(term(), atom() | {module(), atom()}, integer()) :: Date.t() | nil
-  def parse(value, format, min_year \\ @default_min_year)
+  @spec parse(term(), atom() | {module(), atom()}, integer(), boolean()) :: Date.t() | nil
+  def parse(value, format, min_year \\ @default_min_year, allow_future? \\ false)
 
-  def parse(value, _format, _min_year) when not is_binary(value), do: nil
+  def parse(value, _format, _min_year, _allow_future?) when not is_binary(value), do: nil
 
-  def parse(value, :dmy, min_year) do
+  def parse(value, :dmy, min_year, allow_future?) do
     case Regex.run(@dmy_regex, value, capture: :all_but_first) do
-      [day, month, year] -> valid_date(year, month, day, min_year)
+      [day, month, year] -> valid_date(year, month, day, min_year, allow_future?)
       nil -> nil
     end
   end
 
-  def parse(value, :mdy, min_year) do
+  def parse(value, :mdy, min_year, allow_future?) do
     case Regex.run(@mdy_regex, value, capture: :all_but_first) do
-      [month, day, year] -> valid_date(year, month, day, min_year)
+      [month, day, year] -> valid_date(year, month, day, min_year, allow_future?)
       nil -> nil
     end
   end
 
-  def parse(value, :ymd, min_year) do
+  def parse(value, :ymd, min_year, allow_future?) do
     case Regex.run(@ymd_regex, value, capture: :all_but_first) do
-      [year, month, day] -> valid_date(year, month, day, min_year)
+      [year, month, day] -> valid_date(year, month, day, min_year, allow_future?)
       nil -> nil
     end
   end
 
-  def parse(value, :iso8601, min_year) do
+  def parse(value, :iso8601, min_year, allow_future?) do
     case Regex.run(@iso_regex, value, capture: :all_but_first) do
-      [year, month, day] -> valid_date(year, month, day, min_year)
+      [year, month, day] -> valid_date(year, month, day, min_year, allow_future?)
       nil -> nil
     end
   end
 
-  def parse(value, {module, function}, min_year)
+  def parse(value, {module, function}, min_year, allow_future?)
       when is_atom(module) and is_atom(function) do
     value
     |> then(&apply(module, function, [&1]))
-    |> valid_date_struct(min_year)
+    |> valid_date_struct(min_year, allow_future?)
   end
 
-  defp scan_month_matches(regex, value, months, min_year, extract_ymd) do
+  defp scan_month_matches(regex, value, months, min_year, allow_future?, extract_ymd) do
     regex
     |> Regex.scan(value, capture: :all_but_first)
     |> Enum.find_value(fn match ->
       {year, month_word, day} = extract_ymd.(match)
 
       if number = Map.get(months, String.downcase(month_word)) do
-        valid_date(year, Integer.to_string(number), day, min_year)
+        valid_date(year, Integer.to_string(number), day, min_year, allow_future?)
       end
     end)
   end
 
-  defp valid_date_struct(%Date{year: year} = date, min_year) when year >= min_year do
+  defp valid_date_struct(%Date{year: year} = date, min_year, true) when year >= min_year, do: date
+
+  defp valid_date_struct(%Date{year: year} = date, min_year, false) when year >= min_year do
     if !Date.after?(date, Date.utc_today()), do: date
   end
 
-  defp valid_date_struct(_date, _min_year), do: nil
+  defp valid_date_struct(_date, _min_year, _allow_future?), do: nil
 
   defp parse_iso_value(value) when is_binary(value) do
     case Date.from_iso8601(value) do
@@ -188,11 +224,10 @@ defmodule GhostLine.Date do
     end
   end
 
-  defp valid_date(year, month, day, min_year) do
+  defp valid_date(year, month, day, min_year, allow_future?) do
     with year when year >= min_year <- String.to_integer(year),
-         {:ok, date} <- Date.new(year, String.to_integer(month), String.to_integer(day)),
-         false <- Date.after?(date, Date.utc_today()) do
-      date
+         {:ok, date} <- Date.new(year, String.to_integer(month), String.to_integer(day)) do
+      valid_date_struct(date, min_year, allow_future?)
     else
       _ -> nil
     end

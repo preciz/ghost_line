@@ -31,7 +31,7 @@ defmodule GhostLine.Parser do
         parse_and_merge!(acc, content, path, date_formats)
       end)
 
-    apply_extra_allowed_hosts(ruleset, Keyword.get(opts, :extra_allowed_hosts, []))
+    apply_allow_hosts(ruleset, Keyword.get(opts, :allow_hosts, []))
   end
 
   @doc """
@@ -43,7 +43,20 @@ defmodule GhostLine.Parser do
 
     %Ruleset{files: []}
     |> parse_and_merge!(source, file, date_formats)
-    |> apply_extra_allowed_hosts(Keyword.get(opts, :extra_allowed_hosts, []))
+    |> apply_allow_hosts(Keyword.get(opts, :allow_hosts, []))
+  end
+
+  @doc false
+  def sigil_regex!({:sigil_r, _, [{:<<>>, _, [source]}, flags]}, name, meta, file)
+      when is_binary(source) and source != "" and is_list(flags) do
+    case Regex.compile(source, List.to_string(flags)) do
+      {:ok, regex} -> regex
+      {:error, reason} -> error!(file, meta, "invalid #{name} regex: #{inspect(reason)}")
+    end
+  end
+
+  def sigil_regex!(_other, name, meta, file) do
+    error!(file, meta, "#{name} expects a non-empty literal ~r regex")
   end
 
   defp parse_and_merge!(ruleset, source, file, date_formats) do
@@ -69,40 +82,27 @@ defmodule GhostLine.Parser do
     [{:global, meta, build_global(rules)}]
   end
 
-  defp parse_group!({:host, meta, [hosts, [do: block]]}, file, date_formats) do
-    hosts = List.wrap(hosts)
+  defp parse_group!({:host, meta, [targets, [do: block]]}, file, date_formats) do
+    targets = List.wrap(targets)
 
-    if !(hosts != [] and Enum.all?(hosts, &valid_host?/1)) do
-      error!(file, meta, "host expects a lowercase literal host or non-empty list of hosts")
-    end
-
-    parsed_rules = Enum.map(expressions(block), &parse_host_rule!(&1, file, date_formats))
-
-    Enum.map(hosts, fn host ->
-      {:host, meta, build_host_rule(:host, host, parsed_rules, meta, file)}
-    end)
-  end
-
-  defp parse_group!({:host_wildcard, meta, [wildcards, [do: block]]}, file, date_formats) do
-    wildcards = List.wrap(wildcards)
-
-    if !(wildcards != [] and Enum.all?(wildcards, &valid_wildcard?/1)) do
+    if !(targets != [] and Enum.all?(targets, &valid_host_target?/1)) do
       error!(
         file,
         meta,
-        "host_wildcard expects a literal \"*.domain.tld\" string or non-empty list"
+        "host expects a lowercase literal host, \"*.domain.tld\" wildcard, or non-empty list"
       )
     end
 
     parsed_rules = Enum.map(expressions(block), &parse_host_rule!(&1, file, date_formats))
 
-    Enum.map(wildcards, fn "*." <> suffix ->
-      {:host_wildcard, meta, build_host_rule(:host_wildcard, suffix, parsed_rules, meta, file)}
+    Enum.map(targets, fn target ->
+      {kind, host} = classify_host_target(target)
+      {kind, meta, build_host_rule(kind, host, parsed_rules, meta, file)}
     end)
   end
 
   defp parse_group!({_name, meta, _args}, file, _date_formats) do
-    error!(file, meta, "expected a global, host, or host_wildcard rule group")
+    error!(file, meta, "expected a global or host rule group")
   end
 
   defp parse_group!(_expr, file, _date_formats) do
@@ -122,7 +122,8 @@ defmodule GhostLine.Parser do
   end
 
   defp group_label(:global, _item), do: "global"
-  defp group_label(kind, %{host: host}), do: "#{kind} #{inspect(host)}"
+  defp group_label(:host, %{host: host}), do: "host #{inspect(host)}"
+  defp group_label(:host_wildcard, %{host: suffix}), do: "host #{inspect("*." <> suffix)}"
 
   defp group_key(:global, _item), do: :global
   defp group_key(kind, %{host: host}), do: {kind, host}
@@ -134,7 +135,9 @@ defmodule GhostLine.Parser do
     parse_query_rule!(kind, values, meta, file)
   end
 
-  defp parse_global_rule!({:drop_empty_query_parts, _meta, []}, _file, _df), do: {:query, [""]}
+  defp parse_global_rule!({:drop_empty_query_params, _meta, []}, _file, _df),
+    do: {:query, [:empty]}
+
   defp parse_global_rule!({:drop_fragment, _meta, []}, _file, _df), do: {:op, :drop_fragment}
 
   defp parse_global_rule!({:rewrite_path, meta, [regex, replacement]}, file, _df)
@@ -147,17 +150,17 @@ defmodule GhostLine.Parser do
     {:deny_extensions, Enum.map(strings, &String.downcase/1)}
   end
 
-  defp parse_global_rule!({:deny_url_fragments, meta, [values]}, file, _df) do
-    strings = non_empty_string_list!(values, "deny_url_fragments", meta, file)
-    {:deny_url_fragments, Enum.map(strings, &String.downcase/1)}
+  defp parse_global_rule!({:deny_substrings, meta, [values]}, file, _df) do
+    strings = non_empty_string_list!(values, "deny_substrings", meta, file)
+    {:deny_substrings, Enum.map(strings, &String.downcase/1)}
   end
 
   defp parse_global_rule!({:deny_path, meta, [pattern]}, file, _df) do
-    {:deny_path, compile_regex!(pattern, "deny_path", meta, file)}
+    {:deny_path, sigil_regex!(pattern, "deny_path", meta, file)}
   end
 
   defp parse_global_rule!({:deny_query, meta, [pattern]}, file, _df) do
-    {:deny_query, compile_regex!(pattern, "deny_query", meta, file)}
+    {:deny_query, sigil_regex!(pattern, "deny_query", meta, file)}
   end
 
   defp parse_global_rule!({:max_path_segments, meta, [max]}, file, _df) do
@@ -176,8 +179,8 @@ defmodule GhostLine.Parser do
 
   defp build_global(rules) do
     Enum.reduce(rules, %Global{}, fn
-      {:query, prefixes}, acc ->
-        %{acc | query_prefixes: Enum.uniq(acc.query_prefixes ++ prefixes)}
+      {:query, matchers}, acc ->
+        %{acc | query_matchers: Enum.uniq(acc.query_matchers ++ matchers)}
 
       {:op, op}, acc ->
         %{acc | operations: acc.operations ++ [op]}
@@ -185,8 +188,8 @@ defmodule GhostLine.Parser do
       {:deny_extensions, exts}, acc ->
         %{acc | deny_extensions: Enum.uniq(acc.deny_extensions ++ exts)}
 
-      {:deny_url_fragments, frags}, acc ->
-        %{acc | deny_url_fragments: Enum.uniq(acc.deny_url_fragments ++ frags)}
+      {:deny_substrings, subs}, acc ->
+        %{acc | deny_substrings: Enum.uniq(acc.deny_substrings ++ subs)}
 
       {:deny_path, regex}, acc ->
         %{acc | deny_paths: dedup_regexes(acc.deny_paths ++ [regex])}
@@ -206,19 +209,24 @@ defmodule GhostLine.Parser do
     {:date, DateParser.parse_rule!(expr, file, date_formats)}
   end
 
-  defp parse_host_rule!({:allow_all, _meta, []}, _file, _df), do: :allow_all
-  defp parse_host_rule!({:deny_all, _meta, []}, _file, _df), do: :deny_all
+  defp parse_host_rule!({:policy, meta, [policy]}, file, _df) do
+    if policy in [:allow, :deny] do
+      {:policy, policy, meta}
+    else
+      error!(file, meta, "policy expects :allow or :deny")
+    end
+  end
 
   defp parse_host_rule!({:allow_path, meta, [pattern]}, file, _df) do
-    {:allow_path, compile_regex!(pattern, "allow_path", meta, file)}
+    {:allow_path, sigil_regex!(pattern, "allow_path", meta, file)}
   end
 
   defp parse_host_rule!({:deny_path, meta, [pattern]}, file, _df) do
-    {:deny_path, compile_regex!(pattern, "deny_path", meta, file)}
+    {:deny_path, sigil_regex!(pattern, "deny_path", meta, file)}
   end
 
   defp parse_host_rule!({:deny_query, meta, [pattern]}, file, _df) do
-    {:deny_query, compile_regex!(pattern, "deny_query", meta, file)}
+    {:deny_query, sigil_regex!(pattern, "deny_query", meta, file)}
   end
 
   defp parse_host_rule!({:tag, meta, [tag]}, file, _df) do
@@ -257,13 +265,17 @@ defmodule GhostLine.Parser do
     parse_query_rule!(kind, values, meta, file)
   end
 
+  defp parse_url_clean_rule!({:preserve_query_params, meta, [values]}, file) do
+    scoped_query_rule!(:preserve_query_params, values, :all, meta, file)
+  end
+
   defp parse_url_clean_rule!({kind, meta, [values, [path_prefix: "/" <> _ = prefix]]}, file)
-       when kind in [:drop_query_params, :drop_query_prefixes, :keep_query_params] do
+       when kind in [:drop_query_params, :drop_query_prefixes, :preserve_query_params] do
     scoped_query_rule!(kind, values, {:prefix, prefix}, meta, file)
   end
 
   defp parse_url_clean_rule!({kind, meta, [values, [paths: paths]]}, file)
-       when kind in [:drop_query_params, :drop_query_prefixes, :keep_query_params] do
+       when kind in [:drop_query_params, :drop_query_prefixes, :preserve_query_params] do
     if !(is_list(paths) and paths != [] and Enum.all?(paths, &match?("/" <> _, &1))) do
       error!(file, meta, "paths expects a non-empty list of literal absolute paths")
     end
@@ -282,7 +294,7 @@ defmodule GhostLine.Parser do
   end
 
   defp parse_url_clean_rule!({:drop_fragment, _meta, []}, _file), do: {:op, :drop_fragment}
-  defp parse_url_clean_rule!({:drop_empty_query_parts, _meta, []}, _file), do: {:query, [""]}
+  defp parse_url_clean_rule!({:drop_empty_query_params, _meta, []}, _file), do: {:query, [:empty]}
 
   defp parse_url_clean_rule!({name, meta, _args}, file) do
     error!(file, meta, "invalid rule: #{name}")
@@ -292,48 +304,56 @@ defmodule GhostLine.Parser do
 
   defp parse_query_rule!(kind, values, meta, file) do
     strings = non_empty_string_list!(values, Atom.to_string(kind), meta, file)
-    prefixes = if kind == :drop_query_params, do: Enum.map(strings, &(&1 <> "=")), else: strings
-    {:query, prefixes}
+
+    matchers =
+      if kind == :drop_query_params do
+        Enum.map(strings, &{:param, &1})
+      else
+        Enum.map(strings, &{:prefix, &1})
+      end
+
+    {:query, matchers}
   end
 
   defp scoped_query_rule!(kind, values, selector, meta, file) do
-    matcher = if kind == :drop_query_prefixes, do: kind, else: :drop_query_params
-    {:query, prefixes} = parse_query_rule!(matcher, values, meta, file)
-
-    if kind == :keep_query_params do
-      {:keep, {:keep_query_params, selector, prefixes}}
+    if kind == :preserve_query_params do
+      params = non_empty_string_list!(values, "preserve_query_params", meta, file)
+      {:preserve, {:preserve_query_params, selector, params}}
     else
-      {:op, {:drop_query_params_on_path, selector, prefixes}}
+      {:query, matchers} = parse_query_rule!(kind, values, meta, file)
+      {:op, {:drop_query_params_on_path, selector, matchers}}
     end
   end
 
-  defp build_host_rule(kind, host, rules, group_meta, file) do
+  defp build_host_rule(kind, host, rules, _group_meta, file) do
     rule =
       Enum.reduce(rules, %HostRule{kind: kind, host: host}, fn item, acc ->
         apply_host_item!(acc, item, file)
       end)
 
-    if rule.allow_all? and rule.deny_all? do
-      error!(file, group_meta, "host #{inspect(host)} cannot declare both allow_all and deny_all")
-    end
-
     %{rule | operations: merge_query_filters(rule.operations)}
   end
 
-  defp apply_host_item!(acc, {:query, prefixes}, _file),
-    do: %{acc | query_prefixes: Enum.uniq(acc.query_prefixes ++ prefixes)}
+  defp apply_host_item!(acc, {:query, matchers}, _file),
+    do: %{acc | query_matchers: Enum.uniq(acc.query_matchers ++ matchers)}
 
-  defp apply_host_item!(acc, {:keep, keep}, _file),
-    do: %{acc | keep: acc.keep ++ [keep]}
+  defp apply_host_item!(acc, {:preserve, preserve}, _file),
+    do: %{acc | preserve: acc.preserve ++ [preserve]}
 
   defp apply_host_item!(acc, {:op, op}, _file),
     do: %{acc | operations: acc.operations ++ [op]}
 
-  defp apply_host_item!(acc, :allow_all, _file),
-    do: %{acc | allow_all?: true}
+  defp apply_host_item!(acc, {:policy, policy, meta}, file) do
+    if acc.policy != nil and acc.policy != policy do
+      error!(
+        file,
+        meta,
+        "host #{inspect(display_host(acc))} cannot declare conflicting policies (:allow and :deny)"
+      )
+    end
 
-  defp apply_host_item!(acc, :deny_all, _file),
-    do: %{acc | deny_all?: true}
+    %{acc | policy: policy}
+  end
 
   defp apply_host_item!(acc, {:allow_path, regex}, _file),
     do: %{acc | allow_paths: dedup_regexes(acc.allow_paths ++ [regex])}
@@ -352,7 +372,11 @@ defmodule GhostLine.Parser do
 
   defp apply_host_item!(acc, {:meta, key, value, meta}, file) do
     if Map.has_key?(acc.meta, key) do
-      error!(file, meta, "duplicate meta key #{inspect(key)} for host #{inspect(acc.host)}")
+      error!(
+        file,
+        meta,
+        "duplicate meta key #{inspect(key)} for host #{inspect(display_host(acc))}"
+      )
     end
 
     %{acc | meta: Map.put(acc.meta, key, value)}
@@ -384,10 +408,10 @@ defmodule GhostLine.Parser do
 
   defp merge_global(a, b) do
     %Global{
-      query_prefixes: Enum.uniq(a.query_prefixes ++ b.query_prefixes),
+      query_matchers: Enum.uniq(a.query_matchers ++ b.query_matchers),
       operations: a.operations ++ b.operations,
       deny_extensions: Enum.uniq(a.deny_extensions ++ b.deny_extensions),
-      deny_url_fragments: Enum.uniq(a.deny_url_fragments ++ b.deny_url_fragments),
+      deny_substrings: Enum.uniq(a.deny_substrings ++ b.deny_substrings),
       deny_paths: dedup_regexes(a.deny_paths ++ b.deny_paths),
       deny_queries: dedup_regexes(a.deny_queries ++ b.deny_queries),
       max_path_segments: b.max_path_segments || a.max_path_segments
@@ -395,31 +419,24 @@ defmodule GhostLine.Parser do
   end
 
   defp merge_host_rules!(a, b, meta, file) do
-    allow_all? = a.allow_all? or b.allow_all?
-    deny_all? = a.deny_all? or b.deny_all?
-
-    if allow_all? and deny_all? do
-      error!(file, meta, "host #{inspect(a.host)} cannot declare both allow_all and deny_all")
-    end
-
+    policy = merge_policy!(a, b, meta, file)
     duplicate_meta = Map.keys(a.meta) -- (Map.keys(a.meta) -- Map.keys(b.meta))
 
     if duplicate_meta != [] do
       error!(
         file,
         meta,
-        "duplicate meta key #{inspect(hd(duplicate_meta))} for host #{inspect(a.host)}"
+        "duplicate meta key #{inspect(hd(duplicate_meta))} for host #{inspect(display_host(a))}"
       )
     end
 
     %HostRule{
       kind: a.kind,
       host: a.host,
-      query_prefixes: Enum.uniq(a.query_prefixes ++ b.query_prefixes),
-      keep: a.keep ++ b.keep,
+      query_matchers: Enum.uniq(a.query_matchers ++ b.query_matchers),
+      preserve: a.preserve ++ b.preserve,
       operations: merge_query_filters(a.operations ++ b.operations),
-      allow_all?: allow_all?,
-      deny_all?: deny_all?,
+      policy: policy,
       allow_paths: dedup_regexes(a.allow_paths ++ b.allow_paths),
       deny_paths: dedup_regexes(a.deny_paths ++ b.deny_paths),
       deny_queries: dedup_regexes(a.deny_queries ++ b.deny_queries),
@@ -429,51 +446,80 @@ defmodule GhostLine.Parser do
     }
   end
 
-  defp apply_extra_allowed_hosts(ruleset, []), do: ruleset
+  defp merge_policy!(a, b, meta, file) do
+    cond do
+      a.policy == nil ->
+        b.policy
 
-  defp apply_extra_allowed_hosts(ruleset, extra) do
-    hosts_list = resolve_extra_hosts!(extra)
+      b.policy == nil or a.policy == b.policy ->
+        a.policy
 
-    hosts =
-      Enum.reduce(hosts_list, ruleset.hosts, fn raw_host, acc ->
-        host = String.downcase(raw_host)
-
-        case Map.get(acc, host) do
-          nil ->
-            Map.put(acc, host, %HostRule{kind: :host, host: host, allow_all?: true})
-
-          %HostRule{deny_all?: true} ->
-            acc
-
-          %HostRule{allow_paths: [_ | _]} ->
-            acc
-
-          %HostRule{} = existing ->
-            Map.put(acc, host, %{existing | allow_all?: true})
-        end
-      end)
-
-    %{ruleset | hosts: hosts}
+      true ->
+        error!(
+          file,
+          meta,
+          "host #{inspect(display_host(a))} cannot declare conflicting policies (:allow and :deny)"
+        )
+    end
   end
 
-  defp resolve_extra_hosts!({mod, fun, args})
+  defp apply_allow_hosts(ruleset, []), do: ruleset
+
+  defp apply_allow_hosts(ruleset, allow_hosts) do
+    targets = resolve_allow_hosts!(allow_hosts)
+
+    Enum.reduce(targets, ruleset, fn raw_target, acc ->
+      target = String.downcase(raw_target)
+
+      case classify_host_target(target) do
+        {:host, host} ->
+          %{acc | hosts: allow_host_in_map(acc.hosts, :host, host)}
+
+        {:host_wildcard, suffix} ->
+          %{acc | wildcards: allow_host_in_map(acc.wildcards, :host_wildcard, suffix)}
+      end
+    end)
+  end
+
+  defp allow_host_in_map(map, kind, host) do
+    case Map.get(map, host) do
+      nil ->
+        Map.put(map, host, %HostRule{kind: kind, host: host, policy: :allow})
+
+      %HostRule{policy: :deny} ->
+        map
+
+      %HostRule{allow_paths: [_ | _]} ->
+        map
+
+      %HostRule{} = existing ->
+        Map.put(map, host, %{existing | policy: :allow})
+    end
+  end
+
+  defp resolve_allow_hosts!({mod, fun, args})
        when is_atom(mod) and is_atom(fun) and is_list(args) do
-    apply(mod, fun, args) |> validate_extra_host_list!()
+    apply(mod, fun, args) |> validate_allow_host_list!()
   end
 
-  defp resolve_extra_hosts!(list) when is_list(list), do: validate_extra_host_list!(list)
+  defp resolve_allow_hosts!(list) when is_list(list), do: validate_allow_host_list!(list)
 
-  defp resolve_extra_hosts!(_other) do
+  defp resolve_allow_hosts!(_other) do
     raise ArgumentError,
-          "extra_allowed_hosts expects a list of host strings or an {m, f, a} tuple"
+          "allow_hosts expects a list of host strings or an {m, f, a} tuple"
   end
 
-  defp validate_extra_host_list!(list) do
-    if Enum.all?(list, &(is_binary(&1) and &1 != "")) do
+  defp validate_allow_host_list!(list) when is_list(list) do
+    if Enum.all?(list, &(is_binary(&1) and valid_host_target?(String.downcase(&1)))) do
       list
     else
-      raise ArgumentError, "extra_allowed_hosts must contain only non-empty strings"
+      raise ArgumentError,
+            "allow_hosts must contain only valid host or \"*.domain.tld\" wildcard strings"
     end
+  end
+
+  defp validate_allow_host_list!(_other) do
+    raise ArgumentError, "allow_hosts MFA must return a list of host strings"
   end
 
   # -- Helpers --
@@ -481,18 +527,26 @@ defmodule GhostLine.Parser do
   defp merge_query_filters(operations) do
     operations
     |> Enum.chunk_by(fn
-      {:drop_query_params_on_path, selector, _prefixes} -> {:query, selector}
+      {:drop_query_params_on_path, selector, _matchers} -> {:query, selector}
       _ -> :other
     end)
     |> Enum.flat_map(fn
       [{:drop_query_params_on_path, selector, _} | _] = filters ->
-        prefixes = filters |> Enum.flat_map(&elem(&1, 2)) |> Enum.uniq()
-        [{:drop_query_params_on_path, selector, prefixes}]
+        matchers = filters |> Enum.flat_map(&elem(&1, 2)) |> Enum.uniq()
+        [{:drop_query_params_on_path, selector, matchers}]
 
       other ->
         other
     end)
   end
+
+  defp valid_host_target?(target), do: valid_host?(target) or valid_wildcard?(target)
+
+  defp classify_host_target("*." <> suffix), do: {:host_wildcard, suffix}
+  defp classify_host_target(host), do: {:host, host}
+
+  defp display_host(%HostRule{kind: :host_wildcard, host: suffix}), do: "*." <> suffix
+  defp display_host(%HostRule{host: host}), do: host
 
   defp valid_host?(host) when is_binary(host) do
     host != "" and host == String.downcase(host) and
@@ -513,33 +567,6 @@ defmodule GhostLine.Parser do
     else
       error!(file, meta, "#{name} expects a non-empty list of non-empty literal strings")
     end
-  end
-
-  defp sigil_regex!({:sigil_r, _, [{:<<>>, _, [source]}, flags]}, name, meta, file)
-       when is_binary(source) and is_list(flags) do
-    case Regex.compile(source, List.to_string(flags)) do
-      {:ok, regex} -> regex
-      {:error, reason} -> error!(file, meta, "invalid #{name} regex: #{inspect(reason)}")
-    end
-  end
-
-  defp sigil_regex!(_other, name, meta, file) do
-    error!(file, meta, "#{name} expects a literal ~r regex")
-  end
-
-  defp compile_regex!(value, name, meta, file) when is_binary(value) and value != "" do
-    case Regex.compile(value) do
-      {:ok, regex} -> regex
-      {:error, reason} -> error!(file, meta, "invalid #{name} regex: #{inspect(reason)}")
-    end
-  end
-
-  defp compile_regex!({:sigil_r, _, _} = sigil, name, meta, file) do
-    sigil_regex!(sigil, name, meta, file)
-  end
-
-  defp compile_regex!(_other, name, meta, file) do
-    error!(file, meta, "#{name} expects a literal ~r regex or non-empty regex string")
   end
 
   defp decode_literal!(val, _meta, _file)

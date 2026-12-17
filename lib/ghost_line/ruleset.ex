@@ -3,20 +3,22 @@ defmodule GhostLine.Ruleset.Global do
   Global URL cleaning and crawl guard rules.
   """
 
+  @type query_matcher :: :empty | {:param, String.t()} | {:prefix, String.t()}
+
   @type t :: %__MODULE__{
-          query_prefixes: [String.t()],
+          query_matchers: [query_matcher()],
           operations: [term()],
           deny_extensions: [String.t()],
-          deny_url_fragments: [String.t()],
+          deny_substrings: [String.t()],
           deny_paths: [Regex.t()],
           deny_queries: [Regex.t()],
           max_path_segments: pos_integer() | nil
         }
 
-  defstruct query_prefixes: [],
+  defstruct query_matchers: [],
             operations: [],
             deny_extensions: [],
-            deny_url_fragments: [],
+            deny_substrings: [],
             deny_paths: [],
             deny_queries: [],
             max_path_segments: nil
@@ -28,15 +30,16 @@ defmodule GhostLine.Ruleset.HostRule do
   """
 
   @type kind :: :host | :host_wildcard
+  @type policy :: :allow | :deny | nil
+  @type query_matcher :: GhostLine.Ruleset.Global.query_matcher()
 
   @type t :: %__MODULE__{
           kind: kind(),
           host: String.t(),
-          query_prefixes: [String.t()],
-          keep: [term()],
+          query_matchers: [query_matcher()],
+          preserve: [term()],
           operations: [term()],
-          allow_all?: boolean(),
-          deny_all?: boolean(),
+          policy: policy(),
           allow_paths: [Regex.t()],
           deny_paths: [Regex.t()],
           deny_queries: [Regex.t()],
@@ -48,11 +51,10 @@ defmodule GhostLine.Ruleset.HostRule do
   defstruct [
     :kind,
     :host,
-    query_prefixes: [],
-    keep: [],
+    query_matchers: [],
+    preserve: [],
     operations: [],
-    allow_all?: false,
-    deny_all?: false,
+    policy: nil,
     allow_paths: [],
     deny_paths: [],
     deny_queries: [],

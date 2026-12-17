@@ -35,15 +35,18 @@ defmodule GhostLine do
   * `:match_www` — `false` (default), `true`, or a list of sections from
     `[:url_cleaning, :guards, :dates, :tags, :meta]` that treat `"www.host"`
     and `"host"` as interchangeable when an exact match is absent.
-  * `:default_allow` — `false` (default-deny allowlist) or `true` (default-allow).
-  * `:extra_allowed_hosts` — list of host strings or `{Module, :fun, args}` MFA
-    added as `allow_all` hosts at compile time (`deny_all()` and `allow_path` in
-    rule files still take precedence). If the MFA reads an external data file,
-    add `@external_resource` for that file in the calling module so Mix
-    recompiles it on change.
+  * `:default_policy` — `:deny` (default allowlist mode) or `:allow`
+    (allow-by-default mode).
+  * `:allow_hosts` — list of host / `"*.domain.tld"` wildcard strings or
+    `{Module, :fun, args}` MFA added with `policy :allow` at compile time
+    (`policy :deny` and `allow_path` in rule files still take precedence). If
+    the MFA reads an external data file, add `@external_resource` for that file
+    in the calling module so Mix recompiles it on change.
   * `:date_formats` — map of custom format atoms to `{Module, :fun}` parsers
     returning `Date.t() | nil`.
   * `:min_date_year` — minimum valid publication year (default `1990`).
+  * `:allow_future_dates` — whether dates after `Date.utc_today()` are accepted
+    (default `false`).
   """
 
   alias GhostLine.Compiler

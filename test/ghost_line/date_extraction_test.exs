@@ -16,6 +16,7 @@ defmodule GhostLine.DateExtractionTest do
       "july" => 7,
       "august" => 8,
       "september" => 9,
+      "oktober" => 10,
       "october" => 10,
       "november" => 11,
       "december" => 12
@@ -41,8 +42,8 @@ defmodule GhostLine.DateExtractionTest do
 
         date_from ".german-date",
           format: :dmy_de,
-          path_pattern: "^/de/",
-          value_pattern: "^Stand:"
+          path_pattern: ~r{^/de/},
+          value_pattern: ~r{^Stand:}
 
         date_from ".dmy-date", format: :dmy, path_prefix: "/dmy/"
         date_from ".mdy-date", format: :mdy, path_prefix: "/mdy/"
@@ -56,16 +57,33 @@ defmodule GhostLine.DateExtractionTest do
           id_field: "url",
           id_prefix: "https://json.example.com",
           date_field: ["datePublished", "dateCreated"],
-          path_pattern: "^(?<id>/post/[^/]+)$"
+          path_pattern: ~r{^(?<id>/post/[^/]+)$}
 
         date_from_json "script#state",
           object_path: ["items", :*],
           date_field: "publishedAt",
-          match: %{"type" => "article"},
+          match: %{"type" => "article", "published" => true},
           path_prefix: "/state/"
+
+        date_from_json "script#localized",
+          object_path: ["entry"],
+          date_field: "date",
+          format: :dmy,
+          match: %{"version" => 2},
+          path_prefix: "/localized/"
       end
 
-      host_wildcard "*.blog.example.org" do
+      host "*.blog.example.org" do
+        date_from "time[datetime]", attribute: "datetime", format: :iso8601
+      end
+      """
+  end
+
+  defmodule FutureDateRules do
+    use GhostLine,
+      allow_future_dates: true,
+      source: """
+      host "events.example.com" do
         date_from "time[datetime]", attribute: "datetime", format: :iso8601
       end
       """
@@ -75,7 +93,7 @@ defmodule GhostLine.DateExtractionTest do
     use GhostLine,
       source: """
       host "example.com" do
-        allow_all()
+        policy :allow
       end
       """
   end
@@ -113,7 +131,7 @@ defmodule GhostLine.DateExtractionTest do
     bad_prefix_tree = parse(~s(<span class="german-date">Updated: 3. März 2025</span>))
     assert DateRules.extract_date(bad_prefix_tree, "https://news.example.com/de/1") == nil
 
-    # Future or pre-1990 dates rejected
+    # Future or pre-1990 dates rejected by default
     old_tree = parse(~s(<head><meta name="pubdate" content="1989-12-31"></head>))
     assert DateRules.extract_date(old_tree, "https://news.example.com/articles/1") == nil
 
@@ -121,7 +139,7 @@ defmodule GhostLine.DateExtractionTest do
     assert DateRules.extract_date(future_tree, "https://news.example.com/articles/1") == nil
   end
 
-  test "extracts dates from JSON script elements with URL ID and match filters" do
+  test "extracts dates from JSON script elements with URL ID, match literals, and custom format" do
     html = """
     <script type="application/ld+json">
       [
@@ -130,13 +148,20 @@ defmodule GhostLine.DateExtractionTest do
       ]
     </script>
     <script id="state">
-      {"items": {"a": {"type": "nav", "publishedAt": "2020-01-01"}, "b": {"type": "article", "publishedAt": "2025-08-19"}}}
+      {"items": {
+        "a": {"type": "article", "published": false, "publishedAt": "2020-01-01"},
+        "b": {"type": "article", "published": true, "publishedAt": "2025-08-19"}
+      }}
+    </script>
+    <script id="localized">
+      {"entry": {"version": 2, "date": "14.02.2025"}}
     </script>
     """
 
     tree = parse(html)
     assert DateRules.extract_date(tree, "https://json.example.com/post/hello") == ~D[2025-05-20]
     assert DateRules.extract_date(tree, "https://json.example.com/state/page") == ~D[2025-08-19]
+    assert DateRules.extract_date(tree, "https://json.example.com/localized/1") == ~D[2025-02-14]
     assert DateRules.extract_date(tree, "https://json.example.com/post/missing") == nil
 
     # Conflicting dates across matching JSON objects return nil
@@ -144,13 +169,20 @@ defmodule GhostLine.DateExtractionTest do
       parse("""
       <script id="state">
         {"items": [
-          {"type": "article", "publishedAt": "2025-08-19"},
-          {"type": "article", "publishedAt": "2025-08-20"}
+          {"type": "article", "published": true, "publishedAt": "2025-08-19"},
+          {"type": "article", "published": true, "publishedAt": "2025-08-20"}
         ]}
       </script>
       """)
 
     assert DateRules.extract_date(conflict_tree, "https://json.example.com/state/page") == nil
+  end
+
+  test "supports allow_future_dates: true" do
+    future_tree = parse(~s(<time datetime="2099-05-01">May 1, 2099</time>))
+
+    assert FutureDateRules.extract_date(future_tree, "https://events.example.com/e/1") ==
+             ~D[2099-05-01]
   end
 
   test "supports wildcard hosts and modules without date rules" do

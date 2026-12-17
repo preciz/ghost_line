@@ -4,60 +4,69 @@ defmodule GhostLine.GuardsTest do
   alias GhostLine.Guard
 
   defmodule ExtraHosts do
-    def list, do: ["extra.example.com", "banned-extra.example.com"]
+    def list, do: ["extra.example.com", "banned-extra.example.com", "*.extra-wild.example.org"]
   end
 
   defmodule StrictRules do
     use GhostLine,
       match_www: [:guards],
-      extra_allowed_hosts: {ExtraHosts, :list, []},
+      allow_hosts: {ExtraHosts, :list, []},
       source: """
       global do
         deny_extensions [".jpg", ".png", ".css"]
-        deny_url_fragments ["/print/", "datenschutz"]
+        deny_substrings ["/print/", "datenschutz"]
         deny_path ~r{/(?:embed|vcard)/?$}i
         deny_query ~r/\\Aical=|secret=1/
         max_path_segments 5
       end
 
       host "www.allowed.example.com" do
-        allow_all()
+        policy :allow
         deny_path ~r{^/private/}
         deny_query ~r{draft=true}
       end
 
       host "scoped.example.com" do
         allow_path ~r{^/news/}
-        allow_path "^/press/"
+        allow_path ~r{^/press/}
         deny_path ~r{^/news/archive/}
         deny_query ~r/page=\\d{3,}/
       end
 
       host "banned-extra.example.com" do
-        deny_all()
+        policy :deny
       end
 
-      host_wildcard "*.region.example.org" do
-        allow_all()
+      host "restricted.region.example.org" do
+        deny_path ~r{^/internal/}
+      end
+
+      host "*.region.example.org" do
+        policy :allow
         deny_path ~r{^/admin/}
       end
 
-      host_wildcard "*.sub.region.example.org" do
-        deny_all()
+      host "*.sub.region.example.org" do
+        policy :deny
       end
       """
   end
 
   defmodule DefaultAllowRules do
     use GhostLine,
-      default_allow: true,
+      default_policy: :allow,
       source: """
       global do
         deny_extensions [".png"]
       end
 
       host "blocked.example.com" do
-        deny_all()
+        policy :deny
+      end
+
+      host "filtered.example.com" do
+        deny_path ~r{^/admin/}
+        deny_query ~r{secret=1}
       end
       """
   end
@@ -75,7 +84,7 @@ defmodule GhostLine.GuardsTest do
     refute StrictRules.allow_url?("ftp://www.allowed.example.com/file")
   end
 
-  test "matches exact host, www variant, and wildcard hierarchy" do
+  test "matches exact host, www variant, wildcard hierarchy, and deny-only inheritance" do
     # Exact and www variant
     assert StrictRules.allow_url?("https://allowed.example.com/ok")
     refute StrictRules.allow_url?("https://allowed.example.com/private/x")
@@ -93,24 +102,39 @@ defmodule GhostLine.GuardsTest do
     refute StrictRules.allow_url?("https://town.region.example.org/admin/login")
     refute StrictRules.allow_url?("https://a.sub.region.example.org/news")
 
-    # Unknown host rejected under default_allow: false
+    # Deny-only exact host inherits wildcard policy and denies
+    assert StrictRules.allow_url?("https://restricted.region.example.org/news")
+    refute StrictRules.allow_url?("https://restricted.region.example.org/internal/doc")
+    refute StrictRules.allow_url?("https://restricted.region.example.org/admin/login")
+
+    assert %Guard{
+             policy: :allow,
+             allow?: true,
+             deny_paths: ["^/internal/", "^/admin/"]
+           } = StrictRules.host_guard("restricted.region.example.org")
+
+    # Unknown host rejected under default_policy: :deny
     refute StrictRules.allow_url?("https://unknown.example.net/page")
   end
 
-  test "extra_allowed_hosts are allowed unless denied in rules file" do
+  test "allow_hosts supports exact and wildcard hosts unless denied in rules file" do
     assert StrictRules.allow_url?("https://extra.example.com/any")
+    assert StrictRules.allow_url?("https://sub.extra-wild.example.org/any")
     refute StrictRules.allow_url?("https://banned-extra.example.com/any")
   end
 
   test "exposes host_guard/1, allowed_hosts/0, and wildcard_hosts/0" do
-    assert %Guard{allow?: true, allow_all?: true, deny_paths: ["^/private/"]} =
+    assert %Guard{policy: :allow, allow?: true, deny_paths: ["^/private/"]} =
              StrictRules.host_guard("allowed.example.com")
 
-    assert %Guard{allow?: false, deny_all?: true} =
+    assert %Guard{policy: :scoped, allow?: true, allow_paths: ["^/news/", "^/press/"]} =
+             StrictRules.host_guard("scoped.example.com")
+
+    assert %Guard{policy: :deny, allow?: false} =
              StrictRules.host_guard("banned-extra.example.com")
 
-    assert %Guard{allow?: false} = StrictRules.host_guard("unknown.example.net")
-    assert %Guard{allow?: false} = StrictRules.host_guard(nil)
+    assert %Guard{policy: :deny, allow?: false} = StrictRules.host_guard("unknown.example.net")
+    assert %Guard{policy: :deny, allow?: false} = StrictRules.host_guard(nil)
 
     assert StrictRules.allowed_hosts() == [
              "extra.example.com",
@@ -118,13 +142,25 @@ defmodule GhostLine.GuardsTest do
              "www.allowed.example.com"
            ]
 
-    assert StrictRules.wildcard_hosts() == ["*.region.example.org"]
+    assert StrictRules.wildcard_hosts() == ["*.extra-wild.example.org", "*.region.example.org"]
   end
 
-  test "supports default_allow: true" do
+  test "supports default_policy: :allow including deny-only host rules" do
     assert DefaultAllowRules.allow_url?("https://any-site.example.net/page")
     refute DefaultAllowRules.allow_url?("https://any-site.example.net/logo.png")
     refute DefaultAllowRules.allow_url?("https://blocked.example.com/page")
-    assert %Guard{allow?: true, allow_all?: true} = DefaultAllowRules.host_guard("any.test")
+
+    assert DefaultAllowRules.allow_url?("https://filtered.example.com/articles/1")
+    refute DefaultAllowRules.allow_url?("https://filtered.example.com/admin/settings")
+    refute DefaultAllowRules.allow_url?("https://filtered.example.com/articles/1?secret=1")
+
+    assert %Guard{policy: :allow, allow?: true} = DefaultAllowRules.host_guard("any.test")
+
+    assert %Guard{
+             policy: :allow,
+             allow?: true,
+             deny_paths: ["^/admin/"],
+             deny_queries: ["secret=1"]
+           } = DefaultAllowRules.host_guard("filtered.example.com")
   end
 end

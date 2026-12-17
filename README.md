@@ -14,15 +14,17 @@ extraction, and per-host tags and metadata.
 ## Why GhostLine
 
 * **Zero runtime state:** No GenServers, no ETS tables, and no caches to warm or
-  invalidate. All lookups compile to direct BEAM clauses.
+  invalidate. Host lookups compile to BEAM constant-pool maps (scaling to
+  100k+ hosts) and query cleaners compile to BEAM binary prefix matchers.
 * **Safe literal parser:** Parses `.exs` files with `Code.string_to_quoted!/2`
   without evaluating Elixir code. Invalid regexes, bad CSS selectors, or
   duplicate groups fail `mix compile` with file and line numbers.
 * **Single or split rule files:** Put all rules for a host in one file, or split
   URL cleaning, date rules, and host guards across separate files that merge at
   compile time.
-* **OTP-safe regex cache:** All compiled regexes are deduplicated and imported
-  once on `@on_load` into a versioned `:persistent_term`.
+* **OTP-safe pattern cache:** All compiled regexes and `deny_substrings`
+  patterns are deduplicated and imported/compiled once on `@on_load` into a
+  versioned `:persistent_term`.
 * **Minimal dependencies:** Zero required dependencies (uses built-in `JSON`).
   Add `:floki` only if you use HTML date extraction rules.
 
@@ -48,12 +50,12 @@ Create a rule file such as `priv/crawl_rules.exs`:
 global do
   # URL cleaning
   drop_query_prefixes ["utm_", "fbclid", "gclid"]
-  drop_empty_query_parts()
+  drop_empty_query_params()
   rewrite_path ~r/;jsessionid=[A-Z0-9]+/, ""
 
   # Global crawl guards
   deny_extensions [".jpg", ".png", ".css", ".js"]
-  deny_url_fragments ["/print/", "/ical/"]
+  deny_substrings ["/print/", "/ical/"]
   deny_path ~r{/(?:embed|vcard)/?$}i
   deny_query ~r/\Aical=/
   max_path_segments 15
@@ -62,7 +64,7 @@ end
 host "www.example.com" do
   # URL cleaning
   drop_query_params ["ref"]
-  keep_query_params ["id"], path_prefix: "/articles/"
+  preserve_query_params ["utm_id"], path_prefix: "/articles/"
   rewrite_path ~r{^/amp/(.*)$}, "/\\1"
 
   # Crawl scope
@@ -81,8 +83,8 @@ host "www.example.com" do
   meta :rate_limit_ms, 2_000
 end
 
-host_wildcard "*.example.org" do
-  allow_all()
+host "*.example.org" do
+  policy :allow
   tag :municipality
 end
 ```
@@ -93,6 +95,7 @@ Compile the rules into a module:
 defmodule MyApp.CrawlRules do
   use GhostLine,
     rules: "priv/crawl_rules.exs",
+    default_policy: :deny,
     match_www: [:guards, :tags, :meta]
 end
 ```
@@ -101,8 +104,11 @@ Use the generated functions:
 
 ```elixir
 # URL cleaning (preserves original query encoding)
-{"https://www.example.com/articles/1?id=42", %URI{}} =
-  MyApp.CrawlRules.clean_url("https://www.example.com/amp/articles/1?utm_source=x&id=42&ref=home")
+{"https://www.example.com/articles/1?utm_id=42", %URI{}} =
+  MyApp.CrawlRules.clean_url("https://www.example.com/articles/1?utm_source=x&utm_id=42&ref=home")
+
+{"https://www.example.com/articles/1", %URI{}} =
+  MyApp.CrawlRules.clean_url("https://www.example.com/amp/articles/1?ref=home")
 
 # Crawl scope guards
 true = MyApp.CrawlRules.allow_url?("https://www.example.com/articles/1")
@@ -125,8 +131,8 @@ true = MyApp.CrawlRules.tagged?("www.example.com", :news)
 * **Exact host** (`host "www.example.com"`) takes highest precedence.
 * **Optional `www.` match** (`match_www: ...`) checks the alternate `www.` form
   when no exact host rule exists for that section.
-* **Wildcard host** (`host_wildcard "*.example.com"`) checks parent domain
-  suffixes from most specific to least specific.
+* **Wildcard host** (`host "*.example.org"`) checks parent domain suffixes from
+  most specific to least specific.
 * **Global rules** (`global do ... end`) apply to every URL.
 
 ## License

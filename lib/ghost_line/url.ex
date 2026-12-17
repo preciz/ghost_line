@@ -7,8 +7,35 @@ defmodule GhostLine.URL do
   Normalizes a host string to lowercase. Returns `nil` for non-binaries.
   """
   @spec normalize_host(String.t() | nil) :: String.t() | nil
-  def normalize_host(host) when is_binary(host), do: String.downcase(host)
+  def normalize_host(host) when is_binary(host), do: downcase_fast(host)
   def normalize_host(_host), do: nil
+
+  @doc false
+  @spec downcase_fast(String.t()) :: String.t()
+  def downcase_fast(value) when is_binary(value) do
+    case scan_ascii(value) do
+      :lower -> value
+      :ascii -> downcase_ascii(value)
+      :unicode -> String.downcase(value)
+    end
+  end
+
+  defp scan_ascii(<<c, rest::binary>>) when c < 128 and not (c >= ?A and c <= ?Z),
+    do: scan_ascii(rest)
+
+  defp scan_ascii(<<>>), do: :lower
+  defp scan_ascii(<<c, rest::binary>>) when c < 128, do: scan_ascii_only(rest)
+  defp scan_ascii(_), do: :unicode
+
+  defp scan_ascii_only(<<c, rest::binary>>) when c < 128, do: scan_ascii_only(rest)
+  defp scan_ascii_only(<<>>), do: :ascii
+  defp scan_ascii_only(_), do: :unicode
+
+  defp downcase_ascii(value) do
+    for <<c <- value>>, into: <<>> do
+      if c >= ?A and c <= ?Z, do: <<c + 32>>, else: <<c>>
+    end
+  end
 
   @doc """
   Returns the alternate `www.` host form (`"www.a.com"` <-> `"a.com"`).
@@ -41,22 +68,29 @@ defmodule GhostLine.URL do
   Filters `&`-delimited query parameters while preserving original value encoding.
   """
   @spec filter_query(String.t(), (String.t() -> boolean())) :: String.t() | nil
+  def filter_query("", _reject?), do: nil
+
   def filter_query(query, reject?) when is_binary(query) and is_function(reject?, 1) do
-    params = :binary.split(query, "&", [:global])
-    kept = Enum.reject(params, reject?)
+    query
+    |> :binary.split("&", [:global])
+    |> filter_parts(reject?, [], false, query)
+  end
 
-    cond do
-      query == "" or kept == [] ->
-        nil
+  defp filter_parts([], _reject?, [], _changed?, _original), do: nil
+  defp filter_parts([], _reject?, _acc, false, original), do: original
 
-      kept == params ->
-        query
+  defp filter_parts([], _reject?, acc, true, _original) do
+    case acc |> Enum.reverse() |> Enum.join("&") do
+      "" -> nil
+      cleaned -> cleaned
+    end
+  end
 
-      true ->
-        case Enum.join(kept, "&") do
-          "" -> nil
-          cleaned -> cleaned
-        end
+  defp filter_parts([part | rest], reject?, acc, changed?, original) do
+    if reject?.(part) do
+      filter_parts(rest, reject?, acc, true, original)
+    else
+      filter_parts(rest, reject?, [part | acc], changed?, original)
     end
   end
 

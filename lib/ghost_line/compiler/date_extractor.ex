@@ -1,9 +1,10 @@
 defmodule GhostLine.Compiler.DateExtractor do
   @moduledoc false
 
-  alias GhostLine.Compiler.RegexTable
+  alias GhostLine.Compiler.PatternTable
   alias GhostLine.Date, as: DateHelpers
   alias GhostLine.Date.JSON, as: JSONRule
+  alias GhostLine.Lookup
   alias GhostLine.Ruleset
   alias GhostLine.URL
 
@@ -11,6 +12,7 @@ defmodule GhostLine.Compiler.DateExtractor do
   def generate(%Ruleset{} = ruleset, regex_index, opts) do
     match_www? = Keyword.fetch!(opts, :match_www_dates?)
     min_year = Keyword.fetch!(opts, :min_date_year)
+    allow_future? = Keyword.fetch!(opts, :allow_future_dates?)
 
     exact =
       ruleset.hosts
@@ -24,7 +26,9 @@ defmodule GhostLine.Compiler.DateExtractor do
       |> Enum.filter(&(&1.date_rules != []))
       |> Enum.sort_by(& &1.host)
 
-    if exact == [] and wildcards == [] do
+    groups = Enum.with_index(exact ++ wildcards)
+
+    if groups == [] do
       quote do
         @doc """
         Extracts a publication `Date` from a parsed HTML tree and URL using compiled date rules.
@@ -33,76 +37,26 @@ defmodule GhostLine.Compiler.DateExtractor do
         def extract_date(_html_tree, _url), do: nil
       end
     else
-      generate_dispatch(exact, wildcards, regex_index, match_www?, min_year)
+      generate_dispatch(groups, regex_index, match_www?, min_year, allow_future?)
     end
   end
 
-  defp generate_dispatch(exact, wildcards, regex_index, match_www?, min_year) do
-    exact_clauses = Enum.map(exact, &host_clause(:__gl_date_exact__, &1, regex_index, min_year))
+  defp generate_dispatch(groups, regex_index, match_www?, min_year, allow_future?) do
+    exact_map =
+      for {rule, idx} <- groups, rule.kind == :host, into: %{}, do: {rule.host, idx}
 
-    wildcard_clauses =
-      Enum.map(wildcards, &host_clause(:__gl_date_wildcard__, &1, regex_index, min_year))
+    wildcard_map =
+      for {rule, idx} <- groups, rule.kind == :host_wildcard, into: %{}, do: {rule.host, idx}
 
-    body = date_lookup_body(exact != [], wildcards != [], match_www?)
+    clauses =
+      Enum.map(groups, fn {host_rule, idx} ->
+        host_clause(idx, host_rule, regex_index, min_year, allow_future?)
+      end)
 
     quote do
-      unquote(date_entry_ast(body))
-      unquote(date_exact_ast(exact_clauses))
-      unquote(date_wildcard_ast(wildcard_clauses))
-    end
-  end
+      @__gl_date_exact__ unquote(Macro.escape(exact_map))
+      @__gl_date_wildcard__ unquote(Macro.escape(wildcard_map))
 
-  defp date_lookup_body(true, true, true) do
-    quote do
-      __gl_date_exact__(normalized, path, html_tree) ||
-        __gl_date_exact__(URL.www_variant(normalized), path, html_tree) ||
-        __gl_date_wildcard_lookup__(URL.wildcard_suffixes(normalized), path, html_tree)
-    end
-  end
-
-  defp date_lookup_body(true, true, false) do
-    quote do
-      __gl_date_exact__(normalized, path, html_tree) ||
-        __gl_date_wildcard_lookup__(URL.wildcard_suffixes(normalized), path, html_tree)
-    end
-  end
-
-  defp date_lookup_body(true, false, true) do
-    quote do
-      __gl_date_exact__(normalized, path, html_tree) ||
-        __gl_date_exact__(URL.www_variant(normalized), path, html_tree)
-    end
-  end
-
-  defp date_lookup_body(true, false, false) do
-    quote(do: __gl_date_exact__(normalized, path, html_tree))
-  end
-
-  defp date_lookup_body(false, true, _match_www?) do
-    quote(do: __gl_date_wildcard_lookup__(URL.wildcard_suffixes(normalized), path, html_tree))
-  end
-
-  defp date_exact_ast([]), do: quote(do: nil)
-
-  defp date_exact_ast(exact_clauses) do
-    quote do
-      unquote_splicing(exact_clauses)
-      defp __gl_date_exact__(_host, _path, _html_tree), do: nil
-    end
-  end
-
-  defp date_wildcard_ast([]), do: quote(do: nil)
-
-  defp date_wildcard_ast(wildcard_clauses) do
-    quote do
-      unquote(date_wildcard_loop_ast())
-      unquote_splicing(wildcard_clauses)
-      defp __gl_date_wildcard__(_suffix, _path, _html_tree), do: nil
-    end
-  end
-
-  defp date_entry_ast(body) do
-    quote do
       @doc """
       Extracts a publication `Date` from a parsed HTML tree and URL using compiled date rules.
       """
@@ -112,26 +66,22 @@ defmodule GhostLine.Compiler.DateExtractor do
       end
 
       def extract_date(html_tree, %URI{host: host, path: path}) when is_binary(host) do
-        normalized = URL.normalize_host(host)
-        unquote(body)
+        Lookup.find_value(
+          @__gl_date_exact__,
+          @__gl_date_wildcard__,
+          URL.normalize_host(host),
+          unquote(match_www?),
+          fn idx -> __gl_extract_date_by_id__(idx, path, html_tree) end
+        )
       end
 
       def extract_date(_html_tree, _url), do: nil
+
+      unquote_splicing(clauses)
     end
   end
 
-  defp date_wildcard_loop_ast do
-    quote do
-      defp __gl_date_wildcard_lookup__([], _path, _html_tree), do: nil
-
-      defp __gl_date_wildcard_lookup__([suffix | rest], path, html_tree) do
-        __gl_date_wildcard__(suffix, path, html_tree) ||
-          __gl_date_wildcard_lookup__(rest, path, html_tree)
-      end
-    end
-  end
-
-  defp host_clause(fn_name, host_rule, regex_index, min_year) do
+  defp host_clause(idx, host_rule, regex_index, min_year, allow_future?) do
     rules = host_rule.date_rules
 
     uses_path? =
@@ -146,7 +96,7 @@ defmodule GhostLine.Compiler.DateExtractor do
       rules
       |> Enum.reverse()
       |> Enum.reduce(nil, fn rule, fallback ->
-        call = rule_call(rule, regex_index, min_year)
+        call = rule_call(rule, regex_index, min_year, allow_future?)
 
         if fallback == nil do
           call
@@ -156,16 +106,16 @@ defmodule GhostLine.Compiler.DateExtractor do
       end)
 
     quote do
-      defp unquote(fn_name)(unquote(host_rule.host), unquote(path), html_tree) do
+      defp __gl_extract_date_by_id__(unquote(idx), unquote(path), html_tree) do
         unquote(body)
       end
     end
   end
 
-  defp rule_call(%{type: :json} = rule, regex_index, min_year) do
+  defp rule_call(%{type: :json} = rule, regex_index, min_year, allow_future?) do
     id_pattern_ast =
       if rule.id_path_pattern do
-        RegexTable.lookup(regex_index, rule.id_path_pattern)
+        PatternTable.lookup(regex_index, rule.id_path_pattern)
       else
         nil
       end
@@ -176,16 +126,17 @@ defmodule GhostLine.Compiler.DateExtractor do
         path,
         unquote(Macro.escape(rule.config)),
         unquote(id_pattern_ast),
-        unquote(min_year)
+        unquote(min_year),
+        unquote(allow_future?)
       )
     end
     |> wrap_path_guards(rule.prefix, rule.path_pattern, regex_index)
   end
 
-  defp rule_call(%{type: :selector} = rule, regex_index, min_year) do
+  defp rule_call(%{type: :selector} = rule, regex_index, min_year, allow_future?) do
     value_pattern_ast =
       if rule.value_pattern do
-        RegexTable.lookup(regex_index, rule.value_pattern)
+        PatternTable.lookup(regex_index, rule.value_pattern)
       else
         nil
       end
@@ -197,7 +148,8 @@ defmodule GhostLine.Compiler.DateExtractor do
         unquote(rule.attribute),
         unquote(Macro.escape(rule.format)),
         unquote(value_pattern_ast),
-        unquote(min_year)
+        unquote(min_year),
+        unquote(allow_future?)
       )
     end
     |> wrap_path_guards(rule.prefix, rule.path_pattern, regex_index)
@@ -217,7 +169,7 @@ defmodule GhostLine.Compiler.DateExtractor do
   defp wrap_path_guards(call, nil, nil, _regex_index), do: call
 
   defp wrap_path_guards(call, nil, pattern, regex_index) do
-    regex_call = RegexTable.lookup(regex_index, pattern)
+    regex_call = PatternTable.lookup(regex_index, pattern)
 
     quote do
       if is_binary(path) and Regex.match?(unquote(regex_call), path) do
@@ -236,7 +188,7 @@ defmodule GhostLine.Compiler.DateExtractor do
   end
 
   defp wrap_path_guards(call, prefix, pattern, regex_index) do
-    regex_call = RegexTable.lookup(regex_index, pattern)
+    regex_call = PatternTable.lookup(regex_index, pattern)
 
     quote do
       case path do

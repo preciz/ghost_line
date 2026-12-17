@@ -77,12 +77,7 @@ defmodule GhostLine.MixProject do
         ],
         Compiler: [
           GhostLine.Parser,
-          GhostLine.Compiler,
-          GhostLine.Compiler.RegexTable,
-          GhostLine.Compiler.URLCleaner,
-          GhostLine.Compiler.Guards,
-          GhostLine.Compiler.DateExtractor,
-          GhostLine.Compiler.Metadata
+          GhostLine.Compiler
         ]
       ]
     ]

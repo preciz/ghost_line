@@ -34,10 +34,10 @@ defmodule GhostLine.PropertiesTest do
       global do
         drop_query_prefixes ["utm_", "fbclid"]
         drop_query_params ["ref"]
-        drop_empty_query_parts()
+        drop_empty_query_params()
         rewrite_path ~r/;jsessionid=[A-Z0-9]+/, ""
         deny_extensions [".jpg", ".png", ".css"]
-        deny_url_fragments ["/print/", "datenschutz"]
+        deny_substrings ["/print/", "datenschutz"]
         deny_path ~r{/(?:embed|vcard)/?$}i
         deny_query ~r/\Aical=/
         max_path_segments 8
@@ -45,11 +45,11 @@ defmodule GhostLine.PropertiesTest do
 
       host "www.example.com" do
         drop_query_params ["session"]
-        keep_query_params ["utm_id"], path_prefix: "/keep/"
+        preserve_query_params ["utm_id"], path_prefix: "/keep/"
         drop_query_params ["page"], path_prefix: "/list/"
         rewrite_path ~r{^/amp/(.*)$}, "/\1"
         drop_fragment()
-        allow_all()
+        policy :allow
         deny_path ~r{^/private/}
         deny_query ~r{draft=true}
         tags [:news, :crawl_html]
@@ -57,13 +57,13 @@ defmodule GhostLine.PropertiesTest do
       end
 
       host "banned.example.com" do
-        deny_all()
+        policy :deny
         tag :blocked
       end
 
-      host_wildcard "*.region.example.org" do
+      host "*.region.example.org" do
         drop_query_params ["wparam"]
-        allow_all()
+        policy :allow
         tag :municipality
         meta :region, true
       end
@@ -186,7 +186,7 @@ defmodule GhostLine.PropertiesTest do
       end
     end
 
-    property "keep_query_params overrides global drop only on matching path_prefix" do
+    property "preserve_query_params overrides global drop only on matching path_prefix" do
       check all(
               val <- encoded_value_gen(),
               suffix <- path_segment_gen()
@@ -221,13 +221,13 @@ defmodule GhostLine.PropertiesTest do
       end
     end
 
-    property "Guard.allow_fragments?/2 and allow_url?/1 never raise on malformed encodings" do
+    property "Guard.allow_substrings?/2 and allow_url?/1 never raise on malformed encodings" do
       check all(
               raw <- StreamData.string(:ascii, max_length: 40),
               pct <- StreamData.member_of(["", "%ZZ", "%2", "%", "%2Fprint%2F"])
             ) do
         candidate = "/" <> raw <> pct
-        assert is_boolean(Guard.allow_fragments?(candidate, ["/print/", "datenschutz"]))
+        assert is_boolean(Guard.allow_substrings?(candidate, ["/print/", "datenschutz"]))
         assert is_boolean(PropRules.allow_url?("https://www.example.com" <> candidate))
       end
     end
@@ -260,7 +260,7 @@ defmodule GhostLine.PropertiesTest do
       end
     end
 
-    property "deny_all rejects every path and query" do
+    property "policy :deny rejects every path and query" do
       check all(
               path <- path_gen(),
               key <- safe_param_key_gen(),
@@ -289,7 +289,7 @@ defmodule GhostLine.PropertiesTest do
   # -- 4. Date parsing round-trips & bounds --
 
   describe "Date parsing properties" do
-    property "round-trips valid dates across all built-in formats and parse_month_name/3" do
+    property "round-trips valid dates across all built-in formats and parse_month_name/4" do
       check all(
               date <- valid_date_gen(),
               format <- StreamData.member_of([:iso8601, :dmy, :mdy, :ymd, :month_name]),
@@ -346,7 +346,7 @@ defmodule GhostLine.PropertiesTest do
 
         part2 = """
         host "#{host}" do
-          allow_all()
+          policy :allow
           meta :rate_ms, #{rate}
         end
         """
@@ -355,7 +355,7 @@ defmodule GhostLine.PropertiesTest do
         host "#{host}" do
           drop_query_params ["#{param}"]
           tag :#{tag}
-          allow_all()
+          policy :allow
           meta :rate_ms, #{rate}
         end
         """

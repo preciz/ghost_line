@@ -6,12 +6,17 @@ defmodule GhostLine.HelpersTest do
   alias GhostLine.URL
 
   describe "GhostLine.Guard" do
-    test "handles nil and empty lists safely" do
+    test "handles nil, empty lists, multi-dot extensions, and unicode safely" do
       assert Guard.allow_extension?(nil, [".png"])
       assert Guard.allow_extension?("/a.png", [])
-      assert Guard.allow_fragments?(nil, ["/print/"])
-      assert Guard.allow_fragments?("/print/", [])
-      assert Guard.allow_fragments?("/bad%ZZescape", ["/print/"])
+      refute Guard.allow_extension?("/archive.tar.gz", [".tar.gz"])
+      assert Guard.allow_extension_fast?(nil, %{".png" => true}, [])
+      refute Guard.allow_extension_fast?("/.png", %{".png" => true}, [])
+      refute Guard.allow_extension_fast?("/a.TAR.GZ", %{".png" => true}, [".tar.gz"])
+      assert Guard.allow_substrings?(nil, ["/print/"])
+      assert Guard.allow_substrings?("/print/", [])
+      assert Guard.allow_substrings?("/bad%ZZescape", ["/print/"])
+      refute Guard.allow_substrings?("/MÜNCHEN/news", ["münchen"])
       assert Guard.allow_segments?(nil, 2)
       assert Guard.allow_segments?("/a/b/c", nil)
       assert Guard.allow_segments?("/a//b/", 2)
@@ -23,6 +28,8 @@ defmodule GhostLine.HelpersTest do
   describe "GhostLine.URL" do
     test "handles normalization, www variants, wildcards, and query helpers" do
       assert URL.normalize_host("Example.COM") == "example.com"
+      assert URL.normalize_host("münchen.DE") == "münchen.de"
+      assert URL.normalize_host("already.lower.com") == "already.lower.com"
       assert URL.normalize_host(nil) == nil
       assert URL.www_variant("www.example.com") == "example.com"
       assert URL.www_variant("example.com") == "www.example.com"
@@ -36,7 +43,7 @@ defmodule GhostLine.HelpersTest do
   end
 
   describe "GhostLine.Date" do
-    test "handles head_tree, localized month names, and invalid inputs" do
+    test "handles head_tree, localized month names, future dates, and invalid inputs" do
       assert DateHelpers.head_tree([{"head", [], []}]) == [{"head", [], []}]
       assert DateHelpers.head_tree([{"comment", "x"}, {"head", [], []}]) == [{"head", [], []}]
       assert DateHelpers.head_tree([{"html", [], [{"body", [], []}]}]) == []
@@ -51,6 +58,8 @@ defmodule GhostLine.HelpersTest do
       assert DateHelpers.parse_month_name(nil, months) == nil
 
       assert DateHelpers.parse("2025.02.14", :ymd) == ~D[2025-02-14]
+      assert DateHelpers.parse("2099-01-01", :iso8601) == nil
+      assert DateHelpers.parse("2099-01-01", :iso8601, 1990, true) == ~D[2099-01-01]
       assert DateHelpers.parse("no date", :dmy) == nil
       assert DateHelpers.parse("no date", :mdy) == nil
       assert DateHelpers.parse("no date", :ymd) == nil
@@ -61,6 +70,8 @@ defmodule GhostLine.HelpersTest do
       assert DateHelpers.parse_iso_date("not-a-date") == nil
       assert DateHelpers.unique_iso_date(["2025-01-01", "2025-01-01"]) == ~D[2025-01-01]
       assert DateHelpers.unique_iso_date([]) == nil
+      assert DateHelpers.unique_date(["14.02.2025", "14.02.2025"], :dmy) == ~D[2025-02-14]
+      assert DateHelpers.unique_date(["14.02.2025", "15.02.2025"], :dmy) == nil
     end
   end
 end

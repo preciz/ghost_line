@@ -3,7 +3,7 @@ defmodule GhostLine.Compiler do
   Compiles a parsed `%GhostLine.Ruleset{}` into BEAM functions in the calling module.
   """
 
-  alias GhostLine.Compiler.{DateExtractor, Guards, Metadata, RegexTable, URLCleaner}
+  alias GhostLine.Compiler.{DateExtractor, Guards, Metadata, PatternTable, URLCleaner}
   alias GhostLine.Date, as: DateHelpers
   alias GhostLine.Parser
 
@@ -11,10 +11,11 @@ defmodule GhostLine.Compiler do
     :rules,
     :source,
     :match_www,
-    :default_allow,
-    :extra_allowed_hosts,
+    :default_policy,
+    :allow_hosts,
     :date_formats,
-    :min_date_year
+    :min_date_year,
+    :allow_future_dates
   ]
   @www_sections [:url_cleaning, :guards, :dates, :tags, :meta]
 
@@ -23,7 +24,7 @@ defmodule GhostLine.Compiler do
     validate_opts!(opts)
 
     parser_opts =
-      Keyword.take(opts, [:extra_allowed_hosts, :date_formats])
+      Keyword.take(opts, [:allow_hosts, :date_formats])
 
     ruleset =
       case {Keyword.fetch(opts, :rules), Keyword.fetch(opts, :source)} do
@@ -37,7 +38,8 @@ defmodule GhostLine.Compiler do
           raise ArgumentError, "GhostLine requires either :rules or :source (not both)"
       end
 
-    {regex_index, regexes} = RegexTable.collect(ruleset)
+    {regex_index, regexes, substrings} = PatternTable.collect(ruleset)
+    regex_sources = regexes |> Enum.map(& &1.source) |> List.to_tuple()
     compile_opts = build_compile_opts(opts)
 
     external_resources =
@@ -47,9 +49,9 @@ defmodule GhostLine.Compiler do
 
     quote do
       unquote_splicing(external_resources)
-      unquote(RegexTable.generate(regexes))
+      unquote(PatternTable.generate(regexes, substrings))
       unquote(URLCleaner.generate(ruleset, regex_index, compile_opts))
-      unquote(Guards.generate(ruleset, regex_index, compile_opts))
+      unquote(Guards.generate(ruleset, regex_index, regex_sources, compile_opts))
       unquote(DateExtractor.generate(ruleset, regex_index, compile_opts))
       unquote(Metadata.generate(ruleset, compile_opts))
     end
@@ -70,15 +72,21 @@ defmodule GhostLine.Compiler do
 
   defp build_compile_opts(opts) do
     www_sections = parse_match_www!(Keyword.get(opts, :match_www, false))
-    default_allow? = Keyword.get(opts, :default_allow, false)
+    default_policy = Keyword.get(opts, :default_policy, :deny)
     min_date_year = Keyword.get(opts, :min_date_year, DateHelpers.default_min_year())
+    allow_future_dates? = Keyword.get(opts, :allow_future_dates, false)
 
-    if !is_boolean(default_allow?) do
-      raise ArgumentError, "default_allow must be a boolean"
+    if default_policy not in [:allow, :deny] do
+      raise ArgumentError,
+            "default_policy must be :allow or :deny, got: #{inspect(default_policy)}"
     end
 
     if !is_integer(min_date_year) do
       raise ArgumentError, "min_date_year must be an integer"
+    end
+
+    if !is_boolean(allow_future_dates?) do
+      raise ArgumentError, "allow_future_dates must be a boolean"
     end
 
     [
@@ -87,8 +95,9 @@ defmodule GhostLine.Compiler do
       match_www_dates?: :dates in www_sections,
       match_www_tags?: :tags in www_sections,
       match_www_meta?: :meta in www_sections,
-      default_allow?: default_allow?,
-      min_date_year: min_date_year
+      default_policy: default_policy,
+      min_date_year: min_date_year,
+      allow_future_dates?: allow_future_dates?
     ]
   end
 

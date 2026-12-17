@@ -20,7 +20,7 @@ defmodule GhostLine.MetadataTest do
         drop_query_params ["ref"]
       end
 
-      host_wildcard "*.region.example.org" do
+      host "*.region.example.org" do
         tag :municipality
         meta :exclude_teaser, true
       end
@@ -73,6 +73,24 @@ defmodule GhostLine.MetadataTest do
     assert_raise ArgumentError, ~r/match_www/, fn ->
       defmodule BadWww do
         use GhostLine, source: "", match_www: [:bogus]
+      end
+    end
+
+    assert_raise ArgumentError, ~r/default_policy must be :allow or :deny/, fn ->
+      defmodule BadPolicy do
+        use GhostLine, source: "", default_policy: :maybe
+      end
+    end
+
+    assert_raise ArgumentError, ~r/allow_future_dates must be a boolean/, fn ->
+      defmodule BadFuture do
+        use GhostLine, source: "", allow_future_dates: :yes
+      end
+    end
+
+    assert_raise ArgumentError, ~r/min_date_year must be an integer/, fn ->
+      defmodule BadYear do
+        use GhostLine, source: "", min_date_year: "1990"
       end
     end
 

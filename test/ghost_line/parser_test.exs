@@ -5,30 +5,30 @@ defmodule GhostLine.ParserTest do
   alias GhostLine.Ruleset
 
   describe "parse_string!/3 and parse_files!/2" do
-    test "parses combined global, host, and wildcard rules" do
+    test "parses combined global, exact host, and wildcard host rules" do
       source = """
       global do
         drop_query_params ["a"]
         drop_query_prefixes ["utm_"]
-        drop_empty_query_parts()
+        drop_empty_query_params()
         drop_fragment()
         rewrite_path ~r/;jsessionid=[A-Z0-9]+/, ""
         deny_extensions [".JPG", ".png"]
-        deny_url_fragments ["/Print/"]
+        deny_substrings ["/Print/"]
         deny_path ~r{/embed/?$}i
-        deny_query "secret=1"
+        deny_query ~r/secret=1/
         max_path_segments 12
       end
 
-      host ["a.example.com", "b.example.com"] do
-        allow_all()
+      host ["a.example.com", "b.example.com", "*.shared.example.org"] do
+        policy :allow
         tags [:news, :crawl_html]
         meta :priority, 10
       end
 
-      host_wildcard "*.example.org" do
+      host "*.example.org" do
         allow_path ~r{^/news/}
-        deny_path "/news/old/"
+        deny_path ~r{/news/old/}
         deny_query ~r/page=\\d{3,}/
         tag :municipality
         meta :nested, %{ok: true, neg: -5, pair: {:a, 1}, triple: {:x, 2, 3.5}, list: [1, nil]}
@@ -37,18 +37,19 @@ defmodule GhostLine.ParserTest do
 
       %Ruleset{} = ruleset = Parser.parse_string!(source, "test.exs")
 
-      assert ruleset.global.query_prefixes == ["a=", "utm_", ""]
+      assert ruleset.global.query_matchers == [{:param, "a"}, {:prefix, "utm_"}, :empty]
       assert ruleset.global.deny_extensions == [".jpg", ".png"]
-      assert ruleset.global.deny_url_fragments == ["/print/"]
+      assert ruleset.global.deny_substrings == ["/print/"]
       assert length(ruleset.global.deny_paths) == 1
       assert length(ruleset.global.deny_queries) == 1
       assert ruleset.global.max_path_segments == 12
 
       assert Map.has_key?(ruleset.hosts, "a.example.com")
       assert Map.has_key?(ruleset.hosts, "b.example.com")
-      assert ruleset.hosts["a.example.com"].allow_all?
+      assert ruleset.hosts["a.example.com"].policy == :allow
       assert ruleset.hosts["a.example.com"].tags == [:news, :crawl_html]
       assert ruleset.hosts["a.example.com"].meta == %{priority: 10}
+      assert ruleset.wildcards["shared.example.org"].policy == :allow
 
       wildcard = ruleset.wildcards["example.org"]
       assert wildcard.tags == [:municipality]
@@ -83,8 +84,8 @@ defmodule GhostLine.ParserTest do
         tag :news
       end
 
-      host_wildcard "*.example.org" do
-        allow_all()
+      host "*.example.org" do
+        policy :allow
       end
       """)
 
@@ -94,36 +95,36 @@ defmodule GhostLine.ParserTest do
       end
 
       host "example.com" do
-        allow_all()
+        policy :allow
         tag :crawl_html
         meta :rate_ms, 500
       end
 
-      host_wildcard "*.example.org" do
+      host "*.example.org" do
         tag :municipality
       end
       """)
 
       ruleset = Parser.parse_files!([file1, file2])
 
-      assert ruleset.global.query_prefixes == ["utm_"]
+      assert ruleset.global.query_matchers == [{:prefix, "utm_"}]
       assert ruleset.global.deny_extensions == [".png"]
 
       host = ruleset.hosts["example.com"]
-      assert host.query_prefixes == ["ref="]
-      assert host.allow_all?
+      assert host.query_matchers == [{:param, "ref"}]
+      assert host.policy == :allow
       assert host.tags == [:news, :crawl_html]
       assert host.meta == %{rate_ms: 500}
 
       wildcard = ruleset.wildcards["example.org"]
-      assert wildcard.allow_all?
+      assert wildcard.policy == :allow
       assert wildcard.tags == [:municipality]
     end
 
-    test "applies extra_allowed_hosts without overriding deny_all or allow_paths" do
+    test "applies allow_hosts (exact and wildcard) without overriding policy :deny or allow_paths" do
       source = """
       host "banned.example.com" do
-        deny_all()
+        policy :deny
       end
 
       host "scoped.example.com" do
@@ -137,28 +138,29 @@ defmodule GhostLine.ParserTest do
 
       ruleset =
         Parser.parse_string!(source, "test.exs",
-          extra_allowed_hosts: [
+          allow_hosts: [
             "Fresh.Example.com",
+            "*.Wild.Example.org",
             "banned.example.com",
             "scoped.example.com",
             "tagged.example.com"
           ]
         )
 
-      assert ruleset.hosts["fresh.example.com"].allow_all?
-      assert ruleset.hosts["banned.example.com"].deny_all?
-      refute ruleset.hosts["banned.example.com"].allow_all?
-      refute ruleset.hosts["scoped.example.com"].allow_all?
-      assert ruleset.hosts["tagged.example.com"].allow_all?
+      assert ruleset.hosts["fresh.example.com"].policy == :allow
+      assert ruleset.wildcards["wild.example.org"].policy == :allow
+      assert ruleset.hosts["banned.example.com"].policy == :deny
+      assert ruleset.hosts["scoped.example.com"].policy == nil
+      assert ruleset.hosts["tagged.example.com"].policy == :allow
       assert ruleset.hosts["tagged.example.com"].tags == [:news]
     end
   end
 
   describe "validation errors" do
-    test "rejects duplicate host in same file" do
+    test "rejects duplicate host or wildcard in same file" do
       source = """
       host "example.com" do
-        allow_all()
+        policy :allow
       end
 
       host "example.com" do
@@ -168,6 +170,20 @@ defmodule GhostLine.ParserTest do
 
       assert_raise CompileError, ~r/duplicate host "example.com"/, fn ->
         Parser.parse_string!(source, "dup.exs")
+      end
+
+      wildcard_dup = """
+      host "*.example.org" do
+        policy :allow
+      end
+
+      host "*.example.org" do
+        tag :news
+      end
+      """
+
+      assert_raise CompileError, ~r/duplicate host "\*\.example\.org"/, fn ->
+        Parser.parse_string!(wildcard_dup, "dup_wild.exs")
       end
     end
 
@@ -187,16 +203,20 @@ defmodule GhostLine.ParserTest do
       end
     end
 
-    test "rejects allow_all and deny_all on the same host" do
+    test "rejects conflicting policies on the same host" do
       source = """
       host "example.com" do
-        allow_all()
-        deny_all()
+        policy :allow
+        policy :deny
       end
       """
 
-      assert_raise CompileError, ~r/cannot declare both allow_all and deny_all/, fn ->
+      assert_raise CompileError, ~r/conflicting policies/, fn ->
         Parser.parse_string!(source, "conflict.exs")
+      end
+
+      assert_raise CompileError, ~r/policy expects :allow or :deny/, fn ->
+        Parser.parse_string!("host \"example.com\" do\n policy :maybe\nend")
       end
     end
 
@@ -227,21 +247,21 @@ defmodule GhostLine.ParserTest do
 
     test "rejects invalid host and wildcard names" do
       assert_raise CompileError, ~r/host expects a lowercase literal host/, fn ->
-        Parser.parse_string!("host \"Example.com\" do\n allow_all()\nend")
+        Parser.parse_string!("host \"Example.com\" do\n policy :allow\nend")
       end
 
-      assert_raise CompileError, ~r/host_wildcard expects/, fn ->
-        Parser.parse_string!("host_wildcard \"*.localhost\" do\n allow_all()\nend")
+      assert_raise CompileError, ~r/host expects a lowercase literal host/, fn ->
+        Parser.parse_string!("host \"*.localhost\" do\n policy :allow\nend")
       end
     end
 
-    test "rejects invalid rules, regexes, options, and date rules" do
-      assert_raise CompileError, ~r/invalid global rule/, fn ->
-        Parser.parse_string!("global do\n allow_all()\nend")
+    test "requires ~r sigil for all regex rules and rejects empty or invalid regexes" do
+      assert_raise CompileError, ~r/allow_path expects a non-empty literal ~r regex/, fn ->
+        Parser.parse_string!(~s(host "a.com" do\n allow_path "^/news/"\nend))
       end
 
-      assert_raise CompileError, ~r/invalid rule/, fn ->
-        Parser.parse_string!("host \"a.com\" do\n nope()\nend")
+      assert_raise CompileError, ~r/deny_path expects a non-empty literal ~r regex/, fn ->
+        Parser.parse_string!(~s(host "a.com" do\n deny_path ~r//\nend))
       end
 
       assert_raise CompileError, ~r/invalid rewrite_path regex/, fn ->
@@ -249,7 +269,25 @@ defmodule GhostLine.ParserTest do
       end
 
       assert_raise CompileError, ~r/invalid allow_path regex/, fn ->
-        Parser.parse_string!(~s(host "a.com" do\n allow_path "[unclosed" \nend))
+        Parser.parse_string!(~s(host "a.com" do\n allow_path ~r/[unclosed/ \nend))
+      end
+
+      assert_raise CompileError, ~r/path_pattern expects a non-empty literal ~r regex/, fn ->
+        Parser.parse_string!("""
+        host "a.com" do
+          date_from "time", format: :iso8601, path_pattern: "^/news/"
+        end
+        """)
+      end
+    end
+
+    test "rejects invalid rules, options, and date rules" do
+      assert_raise CompileError, ~r/invalid global rule/, fn ->
+        Parser.parse_string!("global do\n policy :allow\nend")
+      end
+
+      assert_raise CompileError, ~r/invalid rule/, fn ->
+        Parser.parse_string!("host \"a.com\" do\n nope()\nend")
       end
 
       assert_raise CompileError, ~r/max_path_segments expects/, fn ->
@@ -267,12 +305,12 @@ defmodule GhostLine.ParserTest do
       assert_raise CompileError, ~r/path_pattern requires a named id capture/, fn ->
         Parser.parse_string!("""
         host "a.com" do
-          date_from_json "script", object_path: [], id_field: "id", date_field: "date", path_pattern: "^/a/(\\d+)$"
+          date_from_json "script", object_path: [], id_field: "id", date_field: "date", path_pattern: ~r{^/a/(\\d+)$}
         end
         """)
       end
 
-      assert_raise CompileError, ~r/date_from requires format/, fn ->
+      assert_raise CompileError, ~r/date rule requires format/, fn ->
         Parser.parse_string!("""
         host "a.com" do
           date_from "time", format: :unknown
@@ -296,11 +334,9 @@ defmodule GhostLine.ParserTest do
         """)
       end
 
-      assert_raise CompileError,
-                   ~r/expected a global, host, or host_wildcard/,
-                   fn ->
-                     Parser.parse_string!("other \"a.com\" do\n allow_all()\nend")
-                   end
+      assert_raise CompileError, ~r/expected a global or host rule group/, fn ->
+        Parser.parse_string!("other \"a.com\" do\n policy :allow\nend")
+      end
     end
 
     test "validates option arguments" do
@@ -312,8 +348,12 @@ defmodule GhostLine.ParserTest do
         Parser.parse_string!("", "test.exs", date_formats: :invalid)
       end
 
-      assert_raise ArgumentError, ~r/extra_allowed_hosts/, fn ->
-        Parser.parse_string!("", "test.exs", extra_allowed_hosts: :invalid)
+      assert_raise ArgumentError, ~r/allow_hosts/, fn ->
+        Parser.parse_string!("", "test.exs", allow_hosts: :invalid)
+      end
+
+      assert_raise ArgumentError, ~r/allow_hosts must contain only valid host/, fn ->
+        Parser.parse_string!("", "test.exs", allow_hosts: ["bad host/path"])
       end
     end
   end
