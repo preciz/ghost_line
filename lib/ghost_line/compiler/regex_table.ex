@@ -97,9 +97,5 @@ defmodule GhostLine.Compiler.RegexTable do
     Enum.reject([rule.path_pattern, rule.id_path_pattern], &is_nil/1)
   end
 
-  defp date_rule_regexes(%{type: :script_list} = rule) do
-    [rule.entry_pattern, rule.path_pattern]
-  end
-
   defp key(%Regex{source: source, opts: opts}), do: {source, opts}
 end

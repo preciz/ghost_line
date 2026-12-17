@@ -3,9 +3,6 @@ defmodule GhostLine.Parser.Date do
 
   alias Floki.Selector.Parser, as: SelectorParser
   alias GhostLine.Date, as: DateHelpers
-  alias GhostLine.Date.ScriptList
-
-  @identifier_regex ~r/\A[A-Za-z_$][A-Za-z0-9_$]*\z/
 
   def parse_rule!({:date_from, meta, [selector, opts]}, file, date_formats)
       when is_binary(selector) and is_list(opts) do
@@ -72,24 +69,6 @@ defmodule GhostLine.Parser.Date do
     }
   end
 
-  def parse_rule!({:date_from_script_list, meta, [list, opts]}, file, _date_formats)
-      when is_binary(list) and is_list(opts) do
-    ensure_floki!(file, meta)
-    options!(opts, [:id_field, :date_field, :path_pattern], meta, file)
-    identifier!(list, meta, file)
-
-    %{
-      type: :script_list,
-      prefix: nil,
-      path_pattern: id_path_pattern!(Keyword.get(opts, :path_pattern), meta, file),
-      entry_pattern: script_entry_pattern!(list, meta, file),
-      config: %{
-        id_field: identifier!(Keyword.get(opts, :id_field), meta, file),
-        date_field: identifier!(Keyword.get(opts, :date_field), meta, file)
-      }
-    }
-  end
-
   def parse_rule!({name, meta, _args}, file, _date_formats) do
     error!(file, meta, "invalid #{name} rule arguments")
   end
@@ -132,14 +111,6 @@ defmodule GhostLine.Parser.Date do
       path
     else
       error!(file, meta, "object_path requires a literal list of string keys or :* wildcards")
-    end
-  end
-
-  defp identifier!(value, meta, file) do
-    if is_binary(value) and Regex.match?(@identifier_regex, value) do
-      value
-    else
-      error!(file, meta, "list and field names require literal JavaScript identifiers")
     end
   end
 
@@ -256,8 +227,6 @@ defmodule GhostLine.Parser.Date do
   defp valid_match_pair?(_pair), do: false
 
   if Code.ensure_loaded?(Floki) do
-    defp script_entry_pattern!(list, _meta, _file), do: ScriptList.entry_pattern(list)
-
     defp selector!(selector, meta, file) do
       if String.trim(selector) == "", do: error!(file, meta, "CSS selector cannot be empty")
 
@@ -268,10 +237,6 @@ defmodule GhostLine.Parser.Date do
       end
     end
   else
-    defp script_entry_pattern!(_list, meta, file) do
-      error!(file, meta, "HTML date rules require the optional :floki dependency")
-    end
-
     defp selector!(_selector, meta, file) do
       error!(file, meta, "HTML date rules require the optional :floki dependency")
     end

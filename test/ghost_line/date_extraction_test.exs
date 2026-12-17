@@ -53,13 +53,6 @@ defmodule GhostLine.DateExtractionTest do
           path_prefix: "/state/"
       end
 
-      host "script.example.com" do
-        date_from_script_list "dataLayer",
-          id_field: "articleId",
-          date_field: "published",
-          path_pattern: "^/a-(?<id>[0-9]+)$"
-      end
-
       host_wildcard "*.blog.example.org" do
         date_from "time[datetime]", attribute: "datetime", format: :iso8601
       end
@@ -146,29 +139,6 @@ defmodule GhostLine.DateExtractionTest do
       """)
 
     assert DateRules.extract_date(conflict_tree, "https://json.example.com/state/page") == nil
-  end
-
-  test "extracts dates from script list pushes safely" do
-    html = """
-    <script>
-      dataLayer.push({articleId: '42', published: '2025-09-10T12:00:00Z'});
-      dataLayer.push({articleId: '99', published: '2024-01-01'});
-    </script>
-    """
-
-    tree = parse(html)
-    assert DateRules.extract_date(tree, "https://script.example.com/a-42") == ~D[2025-09-10]
-    assert DateRules.extract_date(tree, "https://script.example.com/a-77") == nil
-
-    conflict =
-      parse("""
-      <script>
-        dataLayer.push({articleId: '42', published: '2025-09-10'});
-        dataLayer.push({articleId: '42', published: '2025-09-11'});
-      </script>
-      """)
-
-    assert DateRules.extract_date(conflict, "https://script.example.com/a-42") == nil
   end
 
   test "supports wildcard hosts and modules without date rules" do

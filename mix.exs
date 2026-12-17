@@ -73,8 +73,7 @@ defmodule GhostLine.MixProject do
         "Runtime Helpers": [
           GhostLine.URL,
           GhostLine.Date,
-          GhostLine.Date.JSON,
-          GhostLine.Date.ScriptList
+          GhostLine.Date.JSON
         ],
         Compiler: [
           GhostLine.Parser,

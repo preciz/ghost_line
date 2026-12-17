@@ -296,7 +296,7 @@ defmodule GhostLine.ParserTest do
       assert_raise CompileError, ~r/path_pattern requires a named id capture/, fn ->
         Parser.parse_string!("""
         host "a.com" do
-          date_from_script_list "items", id_field: "id", date_field: "date", path_pattern: "^/a/(\\d+)$"
+          date_from_json "script", object_path: [], id_field: "id", date_field: "date", path_pattern: "^/a/(\\d+)$"
         end
         """)
       end

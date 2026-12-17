@@ -10,7 +10,7 @@ defmodule GhostLine.Parser do
   alias GhostLine.Ruleset
   alias GhostLine.Ruleset.{Global, HostRule}
 
-  @date_rule_names [:date_from, :date_from_json, :date_from_script_list]
+  @date_rule_names [:date_from, :date_from_json]
   @invalid_host_chars [" ", "\t", "\n", "\r", "*", "/", ":", "?", "#"]
 
   @doc """

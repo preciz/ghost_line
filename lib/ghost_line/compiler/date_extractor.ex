@@ -4,7 +4,6 @@ defmodule GhostLine.Compiler.DateExtractor do
   alias GhostLine.Compiler.RegexTable
   alias GhostLine.Date, as: DateHelpers
   alias GhostLine.Date.JSON, as: JSONRule
-  alias GhostLine.Date.ScriptList
   alias GhostLine.Ruleset
   alias GhostLine.URL
 
@@ -138,7 +137,7 @@ defmodule GhostLine.Compiler.DateExtractor do
     uses_path? =
       Enum.any?(rules, fn rule ->
         rule.prefix != nil or Map.get(rule, :path_pattern) != nil or
-          Map.get(rule, :id_path_pattern) != nil or rule.type == :script_list
+          Map.get(rule, :id_path_pattern) != nil
       end)
 
     path = Macro.var(if(uses_path?, do: :path, else: :_path), __MODULE__)
@@ -160,22 +159,6 @@ defmodule GhostLine.Compiler.DateExtractor do
       defp unquote(fn_name)(unquote(host_rule.host), unquote(path), html_tree) do
         unquote(body)
       end
-    end
-  end
-
-  defp rule_call(%{type: :script_list} = rule, regex_index, min_year) do
-    entry_call = RegexTable.lookup(regex_index, rule.entry_pattern)
-    path_call = RegexTable.lookup(regex_index, rule.path_pattern)
-
-    quote do
-      ScriptList.date(
-        html_tree,
-        path,
-        unquote(Macro.escape(rule.config)),
-        unquote(entry_call),
-        unquote(path_call),
-        unquote(min_year)
-      )
     end
   end
 
