@@ -1,7 +1,6 @@
 defmodule GhostLine.Parser.Date do
   @moduledoc false
 
-  alias Floki.Selector.Parser, as: SelectorParser
   alias GhostLine.Date, as: DateHelpers
   alias GhostLine.Parser
 
@@ -229,7 +228,7 @@ defmodule GhostLine.Parser.Date do
       if String.trim(selector) == "", do: error!(file, meta, "CSS selector cannot be empty")
 
       try do
-        SelectorParser.parse(selector)
+        Floki.Selector.Parser.parse(selector)
       rescue
         error -> error!(file, meta, "invalid CSS selector: #{Exception.message(error)}")
       end

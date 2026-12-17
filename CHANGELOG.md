@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0
+## 0.1.0 (2026-12-17)
 
 * Initial release.
 * Safe, non-evaluating compile-time DSL for single or multi-file rule definitions with unified `host` blocks (supporting exact hosts and `"*.domain.tld"` wildcards).

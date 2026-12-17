@@ -58,11 +58,15 @@ defmodule GhostLine.MixProject do
 
   defp docs do
     [
-      main: "GhostLine",
+      main: "readme",
       source_ref: "v#{@version}",
       source_url: @source_url,
       assets: %{"assets" => "assets"},
-      extras: ["README.md", "CHANGELOG.md", "LICENSE"],
+      extras: [
+        "README.md": [title: "Overview"],
+        "CHANGELOG.md": [title: "Changelog"],
+        LICENSE: [title: "License"]
+      ],
       groups_for_modules: [
         "Core API": [
           GhostLine,
