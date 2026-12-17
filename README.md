@@ -3,9 +3,6 @@
 ![GhostLine](assets/banner.webp)
 
 [![CI](https://github.com/preciz/ghost_line/actions/workflows/ci.yml/badge.svg)](https://github.com/preciz/ghost_line/actions/workflows/ci.yml)
-[![Hex.pm](https://img.shields.io/hexpm/v/ghost_line.svg)](https://hex.pm/packages/ghost_line)
-[![HexDocs](https://img.shields.io/badge/docs-hexdocs-blue.svg)](https://hexdocs.pm/ghost_line)
-[![License](https://img.shields.io/hexpm/l/ghost_line.svg)](https://github.com/preciz/ghost_line/blob/main/LICENSE)
 
 Compile-time declarative DSL for web crawler rules in Elixir.
 
