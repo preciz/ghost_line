@@ -61,16 +61,17 @@ defmodule GhostLine.URL do
   end
 
   @doc """
-  Applies a query cleaner function to `{url, uri}`, preserving original query encoding.
+  Applies a query cleaner function to `{url, uri}`, preserving original query encoding
+  and any URL fragment.
   """
   @spec apply_query_cleaner(String.t(), URI.t(), (String.t() -> boolean())) ::
           {String.t(), URI.t()}
   def apply_query_cleaner(url, %URI{query: nil} = uri, _reject?), do: {url, uri}
 
-  def apply_query_cleaner(url, %URI{query: query, fragment: fragment} = uri, reject?) do
+  def apply_query_cleaner(url, %URI{query: query} = uri, reject?) do
     cleaned = filter_query(query, reject?)
 
-    if cleaned == query and fragment == nil do
+    if cleaned == query do
       {url, uri}
     else
       rebuild_query_url(url, uri, cleaned)
@@ -84,17 +85,19 @@ defmodule GhostLine.URL do
         replace_query_part(first_part, uri, cleaned)
 
       :nomatch ->
-        updated = %URI{uri | query: cleaned, fragment: nil}
+        updated = %URI{uri | query: cleaned}
         {URI.to_string(updated), updated}
     end
   end
 
-  defp replace_query_part(first_part, %URI{} = uri, nil) do
-    {first_part, %URI{uri | query: nil, fragment: nil}}
+  defp replace_query_part(first_part, %URI{fragment: fragment} = uri, nil) do
+    frag_part = if is_binary(fragment), do: "#" <> fragment, else: ""
+    {first_part <> frag_part, %URI{uri | query: nil}}
   end
 
-  defp replace_query_part(first_part, %URI{} = uri, new_query) do
-    {first_part <> "?" <> new_query, %URI{uri | query: new_query, fragment: nil}}
+  defp replace_query_part(first_part, %URI{fragment: fragment} = uri, new_query) do
+    frag_part = if is_binary(fragment), do: "#" <> fragment, else: ""
+    {first_part <> "?" <> new_query <> frag_part, %URI{uri | query: new_query}}
   end
 
   @doc """
