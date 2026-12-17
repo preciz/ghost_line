@@ -7,35 +7,25 @@ defmodule GhostLine.PropertiesTest do
   alias GhostLine.Parser
   alias GhostLine.URL
 
-  @german_month_names {
-    "Januar",
-    "Februar",
-    "März",
-    "April",
-    "Mai",
-    "Juni",
-    "Juli",
-    "August",
-    "September",
-    "Oktober",
-    "November",
-    "Dezember"
+  @month_names {
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december"
   }
 
-  @english_month_names {
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December"
-  }
+  @month_map @month_names
+             |> Tuple.to_list()
+             |> Enum.with_index(1)
+             |> Map.new()
 
   defmodule PropRules do
     use GhostLine,
@@ -48,10 +38,9 @@ defmodule GhostLine.PropertiesTest do
         rewrite_path ~r/;jsessionid=[A-Z0-9]+/, ""
         deny_extensions [".jpg", ".png", ".css"]
         deny_url_fragments ["/print/", "datenschutz"]
-        deny_query_prefixes ["ical="]
         deny_path ~r{/(?:embed|vcard)/?$}i
+        deny_query ~r/\Aical=/
         max_path_segments 8
-        allow_path_years min: 1990, max_future_years: 1
       end
 
       host "www.example.com" do
@@ -300,15 +289,22 @@ defmodule GhostLine.PropertiesTest do
   # -- 4. Date parsing round-trips & bounds --
 
   describe "Date parsing properties" do
-    property "round-trips valid dates across all built-in formats with surrounding text" do
+    property "round-trips valid dates across all built-in formats and parse_month_name/3" do
       check all(
               date <- valid_date_gen(),
-              format <- StreamData.member_of([:iso8601, :dmy, :mdy, :dmy_de, :dmy_en]),
+              format <- StreamData.member_of([:iso8601, :dmy, :mdy, :ymd, :month_name]),
               prefix <- StreamData.member_of(["", "Published: ", "Stand "]),
               suffix <- StreamData.member_of(["", " | News", " 10:30"])
             ) do
-        formatted = format_date(date, format)
-        assert DateHelpers.parse(prefix <> formatted <> suffix, format) == date
+        input = prefix <> format_date(date, format) <> suffix
+
+        parsed =
+          case format do
+            :month_name -> DateHelpers.parse_month_name(input, @month_map)
+            builtin -> DateHelpers.parse(input, builtin)
+          end
+
+        assert parsed == date
       end
     end
 
@@ -317,7 +313,7 @@ defmodule GhostLine.PropertiesTest do
 
       check all(
               input <- StreamData.string(:printable, max_length: 40),
-              format <- StreamData.member_of([:iso8601, :dmy, :mdy, :dmy_de, :dmy_en])
+              format <- StreamData.member_of([:iso8601, :dmy, :mdy, :ymd])
             ) do
         case DateHelpers.parse(input, format) do
           nil ->
@@ -394,12 +390,9 @@ defmodule GhostLine.PropertiesTest do
 
   defp format_date(%Date{year: y, month: m, day: d}, :dmy), do: "#{d}.#{m}.#{y}"
   defp format_date(%Date{year: y, month: m, day: d}, :mdy), do: "#{m}/#{d}/#{y}"
+  defp format_date(%Date{year: y, month: m, day: d}, :ymd), do: "#{y}/#{m}/#{d}"
 
-  defp format_date(%Date{year: y, month: m, day: d}, :dmy_de) do
-    "#{d}. #{elem(@german_month_names, m - 1)} #{y}"
-  end
-
-  defp format_date(%Date{year: y, month: m, day: d}, :dmy_en) do
-    "#{d} #{elem(@english_month_names, m - 1)} #{y}"
+  defp format_date(%Date{year: y, month: m, day: d}, :month_name) do
+    "#{d} #{elem(@month_names, m - 1)} #{y}"
   end
 end

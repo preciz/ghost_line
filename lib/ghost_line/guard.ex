@@ -19,8 +19,6 @@ defmodule GhostLine.Guard do
             deny_paths: [],
             deny_queries: []
 
-  @year_segment_regex ~r/\/(19\d{2}|20\d{2})\//
-
   @doc """
   Returns `true` when the URI path does not end with a denied extension.
   """
@@ -49,17 +47,6 @@ defmodule GhostLine.Guard do
   end
 
   @doc """
-  Returns `true` when the query does not start with a denied prefix.
-  """
-  @spec allow_query_prefixes?(String.t() | nil, [String.t()]) :: boolean()
-  def allow_query_prefixes?(_query, []), do: true
-  def allow_query_prefixes?(nil, _prefixes), do: true
-
-  def allow_query_prefixes?(query, prefixes) when is_binary(query) do
-    not String.starts_with?(query, prefixes)
-  end
-
-  @doc """
   Returns `true` when the non-empty path segment count is within `max_segments`.
   """
   @spec allow_segments?(String.t() | nil, pos_integer() | nil) :: boolean()
@@ -68,23 +55,6 @@ defmodule GhostLine.Guard do
 
   def allow_segments?(path, max) when is_binary(path) and is_integer(max) do
     count_segments(path, 0, max) <= max
-  end
-
-  @doc """
-  Returns `true` when all `/YYYY/` path segments stay within `[min_year, current_year + max_future_years]`.
-  """
-  @spec allow_path_years?(String.t() | nil, integer(), non_neg_integer()) :: boolean()
-  def allow_path_years?(nil, _min_year, _max_future_years), do: true
-
-  def allow_path_years?(path, min_year, max_future_years) when is_binary(path) do
-    max_year = Date.utc_today().year + max_future_years
-
-    @year_segment_regex
-    |> Regex.scan(path, capture: :all_but_first)
-    |> Enum.all?(fn [year_str] ->
-      year = String.to_integer(year_str)
-      year >= min_year and year <= max_year
-    end)
   end
 
   @doc """

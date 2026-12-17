@@ -54,10 +54,9 @@ global do
   # Global crawl guards
   deny_extensions [".jpg", ".png", ".css", ".js"]
   deny_url_fragments ["/print/", "/ical/"]
-  deny_query_prefixes ["ical="]
   deny_path ~r{/(?:embed|vcard)/?$}i
+  deny_query ~r/\Aical=/
   max_path_segments 15
-  allow_path_years min: 1990, max_future_years: 1
 end
 
 host "www.example.com" do
@@ -85,10 +84,6 @@ end
 host_wildcard "*.example.org" do
   allow_all()
   tag :municipality
-end
-
-host_contains "cdn.example" do
-  drop_query_params ["v"]
 end
 ```
 
@@ -132,8 +127,6 @@ true = MyApp.CrawlRules.tagged?("www.example.com", :news)
   when no exact host rule exists for that section.
 * **Wildcard host** (`host_wildcard "*.example.com"`) checks parent domain
   suffixes from most specific to least specific.
-* **Substring host** (`host_contains "example.com"`) applies to URL cleaning in
-  declaration order when no exact or wildcard rule matched.
 * **Global rules** (`global do ... end`) apply to every URL.
 
 ## License

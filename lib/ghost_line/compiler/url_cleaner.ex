@@ -21,10 +21,8 @@ defmodule GhostLine.Compiler.URLCleaner do
       |> Enum.filter(&has_url_rules?/1)
       |> Enum.sort_by(& &1.host)
 
-    contains = Enum.filter(ruleset.contains, &has_url_rules?/1)
-
     all_query_groups =
-      (exact_hosts ++ wildcards ++ contains)
+      (exact_hosts ++ wildcards)
       |> Enum.with_index()
 
     query_index = Map.new(all_query_groups, fn {rule, idx} -> {{rule.kind, rule.host}, idx} end)
@@ -54,7 +52,7 @@ defmodule GhostLine.Compiler.URLCleaner do
       end
 
       @doc """
-      Cleans query parameters according to global, host, wildcard, and substring rules.
+      Cleans query parameters according to global, host, and wildcard rules.
       """
       @spec clean_query(String.t(), URI.t()) :: {String.t(), URI.t()}
       def clean_query(url, %URI{query: nil} = uri), do: {url, uri}
@@ -79,8 +77,8 @@ defmodule GhostLine.Compiler.URLCleaner do
 
       unquote_splicing(query_matchers)
       unquote(global_path_fn(ruleset.global.operations, regex_index))
-      unquote(query_dispatch(exact_hosts, wildcards, contains, query_index, match_www?))
-      unquote(path_dispatch(exact_hosts, wildcards, contains, regex_index, match_www?))
+      unquote(query_dispatch(exact_hosts, wildcards, query_index, match_www?))
+      unquote(path_dispatch(exact_hosts, wildcards, regex_index, match_www?))
     end
   end
 
@@ -120,28 +118,29 @@ defmodule GhostLine.Compiler.URLCleaner do
     end
   end
 
-  # -- Query dispatch: exact -> (optional www) -> wildcard -> contains -> global --
+  # -- Query dispatch: exact -> (optional www) -> wildcard -> global --
 
-  defp query_dispatch(exact, wildcards, contains, query_index, match_www?) do
-    fallback_ast = query_contains_ast(contains, query_index)
+  defp query_dispatch(exact, wildcards, query_index, match_www?) do
     wildcard_ast = query_wildcard_ast(wildcards, query_index)
     exact_ast = query_exact_ast(exact, query_index, wildcards != [], match_www?)
 
     quote do
       unquote(exact_ast)
       unquote(wildcard_ast)
-      unquote(fallback_ast)
     end
   end
 
-  defp query_exact_ast([], _query_index, has_wildcards?, _match_www?) do
-    next =
-      if has_wildcards?,
-        do: quote(do: __gl_query_fallback__(host, path)),
-        else: quote(do: __gl_query_contains__(host, path))
-
+  defp query_exact_ast([], _query_index, true, _match_www?) do
     quote do
-      defp __gl_query_param_cleaner__(host, path) when is_binary(host), do: unquote(next)
+      defp __gl_query_param_cleaner__(host, path) when is_binary(host),
+        do: __gl_query_fallback__(host, path)
+
+      defp __gl_query_param_cleaner__(_host, _path), do: &__gl_drop_global_query_param__/1
+    end
+  end
+
+  defp query_exact_ast([], _query_index, false, _match_www?) do
+    quote do
       defp __gl_query_param_cleaner__(_host, _path), do: &__gl_drop_global_query_param__/1
     end
   end
@@ -152,7 +151,7 @@ defmodule GhostLine.Compiler.URLCleaner do
     fallback_call =
       if has_wildcards?,
         do: quote(do: __gl_query_fallback__(host, path)),
-        else: quote(do: __gl_query_contains__(host, path))
+        else: quote(do: &__gl_drop_global_query_param__/1)
 
     www_step = query_www_step(match_www?, fallback_call)
 
@@ -228,7 +227,7 @@ defmodule GhostLine.Compiler.URLCleaner do
       defp __gl_query_fallback__(host, path) do
         case __gl_query_wildcard_lookup__(URL.wildcard_suffixes(host), path) do
           {:ok, fun} -> fun
-          :none -> __gl_query_contains__(host, path)
+          :none -> &__gl_drop_global_query_param__/1
         end
       end
 
@@ -243,62 +242,32 @@ defmodule GhostLine.Compiler.URLCleaner do
     end
   end
 
-  defp query_contains_ast(contains, query_index) do
-    contains_path =
-      Macro.var(if(Enum.any?(contains, &(&1.keep != [])), do: :path, else: :_path), __MODULE__)
+  # -- Path dispatch: exact -> (optional www) -> wildcard -> passthrough --
 
-    contains_body =
-      contains_query_body(contains, query_index, quote(do: &__gl_drop_global_query_param__/1))
-
-    quote do
-      defp __gl_query_contains__(host, unquote(contains_path)) when is_binary(host),
-        do: unquote(contains_body)
-    end
-  end
-
-  defp contains_query_body(groups, query_index, fallback) do
-    Enum.reduce(Enum.reverse(groups), fallback, fn group, acc ->
-      idx = Map.fetch!(query_index, {:host_contains, group.host})
-      contains_branch(group.host, query_capture(group, idx), acc)
-    end)
-  end
-
-  defp contains_branch(_host, matched, acc) when matched == acc, do: acc
-
-  defp contains_branch(host, matched, acc) do
-    quote do
-      if String.contains?(host, unquote(host)),
-        do: unquote(matched),
-        else: unquote(acc)
-    end
-  end
-
-  # -- Path dispatch: exact -> (optional www) -> wildcard -> contains -> passthrough --
-
-  defp path_dispatch(exact, wildcards, contains, regex_index, match_www?) do
+  defp path_dispatch(exact, wildcards, regex_index, match_www?) do
     exact_ops = Enum.filter(exact, &(&1.operations != []))
     wildcard_ops = Enum.filter(wildcards, &(&1.operations != []))
-    contains_ops = Enum.filter(contains, &(&1.operations != []))
 
     exact_ast = path_exact_ast(exact_ops, regex_index, wildcard_ops != [], match_www?)
     wildcard_ast = path_wildcard_ast(wildcard_ops, regex_index)
-    contains_ast = path_contains_ast(contains_ops, regex_index)
 
     quote do
       unquote(exact_ast)
       unquote(wildcard_ast)
-      unquote(contains_ast)
     end
   end
 
-  defp path_exact_ast([], _regex_index, has_wildcards?, _match_www?) do
-    next =
-      if has_wildcards?,
-        do: quote(do: __gl_path_fallback__(host, url, uri)),
-        else: quote(do: __gl_path_contains__(host, url, uri))
-
+  defp path_exact_ast([], _regex_index, true, _match_www?) do
     quote do
-      defp __gl_clean_host_path__(url, uri, host) when is_binary(host), do: unquote(next)
+      defp __gl_clean_host_path__(url, uri, host) when is_binary(host),
+        do: __gl_path_fallback__(host, url, uri)
+
+      defp __gl_clean_host_path__(url, uri, _host), do: {url, uri}
+    end
+  end
+
+  defp path_exact_ast([], _regex_index, false, _match_www?) do
+    quote do
       defp __gl_clean_host_path__(url, uri, _host), do: {url, uri}
     end
   end
@@ -309,7 +278,7 @@ defmodule GhostLine.Compiler.URLCleaner do
     fallback_call =
       if has_wildcards?,
         do: quote(do: __gl_path_fallback__(host, url, uri)),
-        else: quote(do: __gl_path_contains__(host, url, uri))
+        else: quote(do: {url, uri})
 
     quote do
       unquote(path_entry_ast(path_www_step(match_www?, fallback_call)))
@@ -327,21 +296,6 @@ defmodule GhostLine.Compiler.URLCleaner do
       unquote(path_wildcard_loop_ast())
       unquote_splicing(wildcard_clauses)
       defp __gl_path_wildcard__(_suffix, _url, _uri), do: :none
-    end
-  end
-
-  defp path_contains_ast([], _regex_index) do
-    quote do
-      defp __gl_path_contains__(_host, url, uri), do: {url, uri}
-    end
-  end
-
-  defp path_contains_ast(contains_ops, regex_index) do
-    contains_body = contains_path_body(contains_ops, regex_index)
-
-    quote do
-      defp __gl_path_contains__(host, url, %URI{} = uri) when is_binary(host),
-        do: unquote(contains_body)
     end
   end
 
@@ -384,7 +338,7 @@ defmodule GhostLine.Compiler.URLCleaner do
       defp __gl_path_fallback__(host, url, uri) do
         case __gl_path_wildcard_lookup__(URL.wildcard_suffixes(host), url, uri) do
           {:ok, res} -> res
-          :none -> __gl_path_contains__(host, url, uri)
+          :none -> {url, uri}
         end
       end
 
@@ -397,12 +351,6 @@ defmodule GhostLine.Compiler.URLCleaner do
         end
       end
     end
-  end
-
-  defp contains_path_body(groups, regex_index) do
-    Enum.reduce(Enum.reverse(groups), quote(do: {url, uri}), fn group, acc ->
-      contains_branch(group.host, path_body(group.operations, regex_index), acc)
-    end)
   end
 
   defp path_body(operations, regex_index) do

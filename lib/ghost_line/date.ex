@@ -2,12 +2,22 @@ defmodule GhostLine.Date do
   @moduledoc """
   Runtime helpers for compiled HTML publication-date extraction rules.
 
-  Built-in formats:
+  Built-in locale-neutral formats:
   * `:iso8601` — `YYYY-MM-DD` (with optional time and timezone offset)
   * `:dmy` — `D.M.YYYY`
   * `:mdy` — `M/D/YYYY`
-  * `:dmy_de` — `D. <German month> YYYY`
-  * `:dmy_en` — `D <English month> YYYY` or `<English month> D, YYYY`
+  * `:ymd` — `YYYY/M/D` or `YYYY.M.D`
+
+  For localized month names (such as German, English, or French), pass custom
+  format parsers via `date_formats:` and use `parse_month_name/3`:
+
+      @german_months %{
+        "januar" => 1, "februar" => 2, "märz" => 3, "april" => 4,
+        "mai" => 5, "juni" => 6, "juli" => 7, "august" => 8,
+        "september" => 9, "oktober" => 10, "november" => 11, "dezember" => 12
+      }
+
+      def parse_dmy_de(value), do: GhostLine.Date.parse_month_name(value, @german_months)
 
   Dates before `min_year` (default `1990`), future dates, and invalid calendar
   dates return `nil`.
@@ -15,43 +25,12 @@ defmodule GhostLine.Date do
 
   @default_min_year 1990
 
-  @german_months ~w(januar februar märz april mai juni juli august september oktober november dezember)
-                 |> Enum.with_index(1)
-                 |> Map.new()
-
-  @english_months %{
-    "january" => 1,
-    "jan" => 1,
-    "february" => 2,
-    "feb" => 2,
-    "march" => 3,
-    "mar" => 3,
-    "april" => 4,
-    "apr" => 4,
-    "may" => 5,
-    "june" => 6,
-    "jun" => 6,
-    "july" => 7,
-    "jul" => 7,
-    "august" => 8,
-    "aug" => 8,
-    "september" => 9,
-    "sep" => 9,
-    "sept" => 9,
-    "october" => 10,
-    "oct" => 10,
-    "november" => 11,
-    "nov" => 11,
-    "december" => 12,
-    "dec" => 12
-  }
-
   @dmy_regex ~r/\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/
   @mdy_regex ~r/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/
+  @ymd_regex ~r/\b(\d{4})[\/.](\d{1,2})[\/.](\d{1,2})\b/
   @iso_regex ~r/\b(\d{4})-(\d{2})-(\d{2})(?!\d)/
-  @dmy_de_regex ~r/(*UCP)\b([0-9]{1,2})\.\s+(Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)\s+([0-9]{4})\b/iu
-  @dmy_en_regex ~r/\b([0-9]{1,2})\s+(January|Jan\.?|February|Feb\.?|March|Mar\.?|April|Apr\.?|May|June|Jun\.?|July|Jul\.?|August|Aug\.?|September|Sept?\.?|October|Oct\.?|November|Nov\.?|December|Dec\.?),?\s+([0-9]{4})\b/i
-  @mdy_en_regex ~r/\b(January|Jan\.?|February|Feb\.?|March|Mar\.?|April|Apr\.?|May|June|Jun\.?|July|Jul\.?|August|Aug\.?|September|Sept?\.?|October|Oct\.?|November|Nov\.?|December|Dec\.?)\s+([0-9]{1,2}),?\s+([0-9]{4})\b/i
+  @dmy_word_regex ~r/(*UCP)\b([0-9]{1,2})\.?\s+([\p{L}]+)\.?,?\s+([0-9]{4})\b/u
+  @mdy_word_regex ~r/(*UCP)\b([\p{L}]+)\.?\s+([0-9]{1,2}),?\s+([0-9]{4})\b/u
 
   @doc """
   Returns the default minimum valid publication year (`1990`).
@@ -63,7 +42,7 @@ defmodule GhostLine.Date do
   Returns the built-in format names.
   """
   @spec builtin_formats() :: [atom()]
-  def builtin_formats, do: [:iso8601, :dmy, :mdy, :dmy_de, :dmy_en]
+  def builtin_formats, do: [:iso8601, :dmy, :mdy, :ymd]
 
   if Code.ensure_loaded?(Floki) do
     @doc false
@@ -114,6 +93,22 @@ defmodule GhostLine.Date do
   end
 
   @doc """
+  Parses a date containing a localized month name using `months` (`%{lowercase_name => 1..12}`).
+
+  Supports both day-first (`"3. März 2025"`, `"14 Feb 2025"`) and month-first
+  (`"March 5, 2025"`, `"Feb. 14, 2025"`) forms.
+  """
+  @spec parse_month_name(term(), %{optional(String.t()) => 1..12}, integer()) :: Date.t() | nil
+  def parse_month_name(value, months, min_year \\ @default_min_year)
+
+  def parse_month_name(value, months, min_year) when is_binary(value) and is_map(months) do
+    scan_month_matches(@dmy_word_regex, value, months, min_year, fn [d, m, y] -> {y, m, d} end) ||
+      scan_month_matches(@mdy_word_regex, value, months, min_year, fn [m, d, y] -> {y, m, d} end)
+  end
+
+  def parse_month_name(_value, _months, _min_year), do: nil
+
+  @doc """
   Parses a date string with a built-in format atom or custom `{module, function}` parser.
   """
   @spec parse(term(), atom() | {module(), atom()}, integer()) :: Date.t() | nil
@@ -135,27 +130,18 @@ defmodule GhostLine.Date do
     end
   end
 
-  def parse(value, :iso8601, min_year) do
-    case Regex.run(@iso_regex, value, capture: :all_but_first) do
+  def parse(value, :ymd, min_year) do
+    case Regex.run(@ymd_regex, value, capture: :all_but_first) do
       [year, month, day] -> valid_date(year, month, day, min_year)
       nil -> nil
     end
   end
 
-  def parse(value, :dmy_de, min_year) do
-    case Regex.run(@dmy_de_regex, value, capture: :all_but_first) do
-      [day, month, year] ->
-        if number = Map.get(@german_months, String.downcase(month)) do
-          valid_date(year, Integer.to_string(number), day, min_year)
-        end
-
-      nil ->
-        nil
+  def parse(value, :iso8601, min_year) do
+    case Regex.run(@iso_regex, value, capture: :all_but_first) do
+      [year, month, day] -> valid_date(year, month, day, min_year)
+      nil -> nil
     end
-  end
-
-  def parse(value, :dmy_en, min_year) do
-    parse_dmy_en(value, min_year) || parse_mdy_en(value, min_year)
   end
 
   def parse(value, {module, function}, min_year)
@@ -165,32 +151,16 @@ defmodule GhostLine.Date do
     |> valid_date_struct(min_year)
   end
 
-  defp parse_dmy_en(value, min_year) do
-    case Regex.run(@dmy_en_regex, value, capture: :all_but_first) do
-      [day, month, year] ->
-        month_key = month |> String.trim_trailing(".") |> String.downcase()
+  defp scan_month_matches(regex, value, months, min_year, extract_ymd) do
+    regex
+    |> Regex.scan(value, capture: :all_but_first)
+    |> Enum.find_value(fn match ->
+      {year, month_word, day} = extract_ymd.(match)
 
-        if number = Map.get(@english_months, month_key) do
-          valid_date(year, Integer.to_string(number), day, min_year)
-        end
-
-      nil ->
-        nil
-    end
-  end
-
-  defp parse_mdy_en(value, min_year) do
-    case Regex.run(@mdy_en_regex, value, capture: :all_but_first) do
-      [month, day, year] ->
-        month_key = month |> String.trim_trailing(".") |> String.downcase()
-
-        if number = Map.get(@english_months, month_key) do
-          valid_date(year, Integer.to_string(number), day, min_year)
-        end
-
-      nil ->
-        nil
-    end
+      if number = Map.get(months, String.downcase(month_word)) do
+        valid_date(year, Integer.to_string(number), day, min_year)
+      end
+    end)
   end
 
   defp valid_date_struct(%Date{year: year} = date, min_year) when year >= min_year do

@@ -3,37 +3,31 @@ defmodule GhostLine.Ruleset.Global do
   Global URL cleaning and crawl guard rules.
   """
 
-  @type path_years :: %{min: integer(), max_future_years: non_neg_integer()} | nil
-
   @type t :: %__MODULE__{
           query_prefixes: [String.t()],
           operations: [term()],
           deny_extensions: [String.t()],
           deny_url_fragments: [String.t()],
-          deny_query_prefixes: [String.t()],
           deny_paths: [Regex.t()],
           deny_queries: [Regex.t()],
-          max_path_segments: pos_integer() | nil,
-          allow_path_years: path_years()
+          max_path_segments: pos_integer() | nil
         }
 
   defstruct query_prefixes: [],
             operations: [],
             deny_extensions: [],
             deny_url_fragments: [],
-            deny_query_prefixes: [],
             deny_paths: [],
             deny_queries: [],
-            max_path_segments: nil,
-            allow_path_years: nil
+            max_path_segments: nil
 end
 
 defmodule GhostLine.Ruleset.HostRule do
   @moduledoc """
-  Per-host, wildcard, or substring rule group.
+  Per-host or wildcard rule group.
   """
 
-  @type kind :: :host | :host_wildcard | :host_contains
+  @type kind :: :host | :host_wildcard
 
   @type t :: %__MODULE__{
           kind: kind(),
@@ -79,13 +73,11 @@ defmodule GhostLine.Ruleset do
           files: [String.t()],
           global: Global.t(),
           hosts: %{optional(String.t()) => HostRule.t()},
-          wildcards: %{optional(String.t()) => HostRule.t()},
-          contains: [HostRule.t()]
+          wildcards: %{optional(String.t()) => HostRule.t()}
         }
 
   defstruct files: [],
             global: %Global{},
             hosts: %{},
-            wildcards: %{},
-            contains: []
+            wildcards: %{}
 end

@@ -12,8 +12,7 @@ defmodule GhostLine.Compiler.RegexTable do
     regexes =
       (global_regexes(ruleset.global) ++
          host_map_regexes(ruleset.hosts) ++
-         host_map_regexes(ruleset.wildcards) ++
-         Enum.flat_map(ruleset.contains, &host_rule_regexes/1))
+         host_map_regexes(ruleset.wildcards))
       |> Enum.uniq_by(&key/1)
 
     index =

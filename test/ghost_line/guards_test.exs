@@ -15,11 +15,9 @@ defmodule GhostLine.GuardsTest do
       global do
         deny_extensions [".jpg", ".png", ".css"]
         deny_url_fragments ["/print/", "datenschutz"]
-        deny_query_prefixes ["ical="]
         deny_path ~r{/(?:embed|vcard)/?$}i
-        deny_query ~r{secret=1}
+        deny_query ~r/\\Aical=|secret=1/
         max_path_segments 5
-        allow_path_years min: 1990, max_future_years: 1
       end
 
       host "www.allowed.example.com" do
@@ -74,8 +72,6 @@ defmodule GhostLine.GuardsTest do
     refute StrictRules.allow_url?("https://www.allowed.example.com/video/embed/")
     refute StrictRules.allow_url?("https://www.allowed.example.com/page?secret=1")
     refute StrictRules.allow_url?("https://www.allowed.example.com/1/2/3/4/5/6")
-    refute StrictRules.allow_url?("https://www.allowed.example.com/1985/old")
-    refute StrictRules.allow_url?("https://www.allowed.example.com/2099/future")
     refute StrictRules.allow_url?("ftp://www.allowed.example.com/file")
   end
 

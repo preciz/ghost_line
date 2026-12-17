@@ -12,12 +12,9 @@ defmodule GhostLine.HelpersTest do
       assert Guard.allow_fragments?(nil, ["/print/"])
       assert Guard.allow_fragments?("/print/", [])
       assert Guard.allow_fragments?("/bad%ZZescape", ["/print/"])
-      assert Guard.allow_query_prefixes?(nil, ["ical="])
-      assert Guard.allow_query_prefixes?("ical=1", [])
       assert Guard.allow_segments?(nil, 2)
       assert Guard.allow_segments?("/a/b/c", nil)
       assert Guard.allow_segments?("/a//b/", 2)
-      assert Guard.allow_path_years?(nil, 1990, 1)
       refute Guard.any_match?(nil, [~r/a/])
       refute Guard.any_match?("a", [])
     end
@@ -39,19 +36,25 @@ defmodule GhostLine.HelpersTest do
   end
 
   describe "GhostLine.Date" do
-    test "handles head_tree, English day-first dates, and invalid inputs" do
+    test "handles head_tree, localized month names, and invalid inputs" do
       assert DateHelpers.head_tree([{"head", [], []}]) == [{"head", [], []}]
       assert DateHelpers.head_tree([{"comment", "x"}, {"head", [], []}]) == [{"head", [], []}]
       assert DateHelpers.head_tree([{"html", [], [{"body", [], []}]}]) == []
       assert DateHelpers.head_tree([]) == []
 
-      assert DateHelpers.parse("14 Feb 2025", :dmy_en) == ~D[2025-02-14]
-      assert DateHelpers.parse("Feb. 14, 2025", :dmy_en) == ~D[2025-02-14]
-      assert DateHelpers.parse("no date here", :dmy_en) == nil
+      months = %{"feb" => 2, "märz" => 3, "mars" => 3}
+      assert DateHelpers.parse_month_name("14 Feb 2025", months) == ~D[2025-02-14]
+      assert DateHelpers.parse_month_name("Feb. 14, 2025", months) == ~D[2025-02-14]
+      assert DateHelpers.parse_month_name("3. März 2025", months) == ~D[2025-03-03]
+      assert DateHelpers.parse_month_name("Article 12: 5 mars 2025", months) == ~D[2025-03-05]
+      assert DateHelpers.parse_month_name("no date here", months) == nil
+      assert DateHelpers.parse_month_name(nil, months) == nil
+
+      assert DateHelpers.parse("2025.02.14", :ymd) == ~D[2025-02-14]
       assert DateHelpers.parse("no date", :dmy) == nil
       assert DateHelpers.parse("no date", :mdy) == nil
+      assert DateHelpers.parse("no date", :ymd) == nil
       assert DateHelpers.parse("no date", :iso8601) == nil
-      assert DateHelpers.parse("no date", :dmy_de) == nil
       assert DateHelpers.parse(nil, :iso8601) == nil
       assert DateHelpers.parse("2025-02-31", :iso8601) == nil
       assert DateHelpers.parse_iso_date(nil) == nil

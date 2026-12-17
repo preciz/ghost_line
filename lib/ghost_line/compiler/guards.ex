@@ -175,15 +175,8 @@ defmodule GhostLine.Compiler.Guards do
             Guard.allow_fragments?(uri.query, unquote(global.deny_url_fragments))
         end
       end)
-      |> maybe_add(global.deny_query_prefixes != [], fn ->
-        quote(do: Guard.allow_query_prefixes?(uri.query, unquote(global.deny_query_prefixes)))
-      end)
       |> maybe_add(global.max_path_segments != nil, fn ->
         quote(do: Guard.allow_segments?(uri.path, unquote(global.max_path_segments)))
-      end)
-      |> maybe_add(global.allow_path_years != nil, fn ->
-        %{min: min_year, max_future_years: max_future} = global.allow_path_years
-        quote(do: Guard.allow_path_years?(uri.path, unquote(min_year), unquote(max_future)))
       end)
       |> maybe_add(global.deny_paths != [], fn ->
         calls = Enum.map(global.deny_paths, &RegexTable.lookup(regex_index, &1))

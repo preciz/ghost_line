@@ -26,11 +26,6 @@ defmodule GhostLine.URLCleaningTest do
         drop_query_params ["wparam"]
         rewrite_path ~r{^/v1/(.*)$}, "/\\1"
       end
-
-      host_contains "portal.test" do
-        drop_query_params ["portal_sid"]
-        drop_fragment()
-      end
       """
   end
 
@@ -77,15 +72,30 @@ defmodule GhostLine.URLCleaningTest do
     assert %URI{query: nil} = GhostLine.URL.truncate_query_at(%URI{query: "&tail=abc"}, "&tail=")
   end
 
-  test "matches uppercase host, wildcard host, and host_contains in precedence order" do
+  test "preserves fragment when drop_fragment is not configured" do
+    url = "https://other.test/path?utm_source=x&id=1#section"
+    {cleaned, uri} = CleanerRules.clean_url(url)
+
+    assert cleaned == "https://other.test/path?id=1#section"
+    assert uri.fragment == "section"
+
+    all_dropped = "https://other.test/path?utm_source=x#section"
+
+    assert {"https://other.test/path#section", %URI{query: nil, fragment: "section"}} =
+             CleanerRules.clean_url(all_dropped)
+
+    unchanged = "https://other.test/path?id=1#section"
+
+    assert {^unchanged, %URI{query: "id=1", fragment: "section"}} =
+             CleanerRules.clean_url(unchanged)
+  end
+
+  test "matches uppercase host and wildcard host in precedence order" do
     assert {"https://EXAMPLE.COM/news/1", _} =
              CleanerRules.clean_url("https://EXAMPLE.COM/news/1?session=abc#frag")
 
     assert {"https://a.b.sub.example.org/item?keep=1", _} =
              CleanerRules.clean_url("https://a.b.sub.example.org/v1/item?wparam=1&keep=1")
-
-    assert {"https://city.portal.test/page?id=1", _} =
-             CleanerRules.clean_url("https://city.portal.test/page?portal_sid=9&id=1#bottom")
   end
 
   test "supports match_www for url cleaning when enabled" do

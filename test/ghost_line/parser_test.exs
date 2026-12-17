@@ -5,7 +5,7 @@ defmodule GhostLine.ParserTest do
   alias GhostLine.Ruleset
 
   describe "parse_string!/3 and parse_files!/2" do
-    test "parses combined global, host, wildcard, and contains rules" do
+    test "parses combined global, host, and wildcard rules" do
       source = """
       global do
         drop_query_params ["a"]
@@ -15,11 +15,9 @@ defmodule GhostLine.ParserTest do
         rewrite_path ~r/;jsessionid=[A-Z0-9]+/, ""
         deny_extensions [".JPG", ".png"]
         deny_url_fragments ["/Print/"]
-        deny_query_prefixes ["ical="]
         deny_path ~r{/embed/?$}i
         deny_query "secret=1"
         max_path_segments 12
-        allow_path_years min: 1995, max_future_years: 2
       end
 
       host ["a.example.com", "b.example.com"] do
@@ -35,11 +33,6 @@ defmodule GhostLine.ParserTest do
         tag :municipality
         meta :nested, %{ok: true, neg: -5, pair: {:a, 1}, triple: {:x, 2, 3.5}, list: [1, nil]}
       end
-
-      host_contains "tracker.example" do
-        drop_query_params ["trk"]
-        truncate_query_at "&stop="
-      end
       """
 
       %Ruleset{} = ruleset = Parser.parse_string!(source, "test.exs")
@@ -47,11 +40,9 @@ defmodule GhostLine.ParserTest do
       assert ruleset.global.query_prefixes == ["a=", "utm_", ""]
       assert ruleset.global.deny_extensions == [".jpg", ".png"]
       assert ruleset.global.deny_url_fragments == ["/print/"]
-      assert ruleset.global.deny_query_prefixes == ["ical="]
       assert length(ruleset.global.deny_paths) == 1
       assert length(ruleset.global.deny_queries) == 1
       assert ruleset.global.max_path_segments == 12
-      assert ruleset.global.allow_path_years == %{min: 1995, max_future_years: 2}
 
       assert Map.has_key?(ruleset.hosts, "a.example.com")
       assert Map.has_key?(ruleset.hosts, "b.example.com")
@@ -69,11 +60,9 @@ defmodule GhostLine.ParserTest do
                triple: {:x, 2, 3.5},
                list: [1, nil]
              }
-
-      assert [%{host: "tracker.example"}] = ruleset.contains
     end
 
-    test "merges multiple files cleanly for the same host, wildcard, global, and contains" do
+    test "merges multiple files cleanly for the same host, wildcard, and global" do
       tmp = System.tmp_dir!()
       id = System.unique_integer([:positive])
       file1 = Path.join(tmp, "gl_merge_1_#{id}.exs")
@@ -97,10 +86,6 @@ defmodule GhostLine.ParserTest do
       host_wildcard "*.example.org" do
         allow_all()
       end
-
-      host_contains "shop.example" do
-        drop_query_params ["a"]
-      end
       """)
 
       File.write!(file2, """
@@ -116,10 +101,6 @@ defmodule GhostLine.ParserTest do
 
       host_wildcard "*.example.org" do
         tag :municipality
-      end
-
-      host_contains "shop.example" do
-        drop_query_params ["b"]
       end
       """)
 
@@ -137,8 +118,6 @@ defmodule GhostLine.ParserTest do
       wildcard = ruleset.wildcards["example.org"]
       assert wildcard.allow_all?
       assert wildcard.tags == [:municipality]
-
-      assert [%{host: "shop.example", query_prefixes: ["a=", "b="]}] = ruleset.contains
     end
 
     test "applies extra_allowed_hosts without overriding deny_all or allow_paths" do
@@ -246,17 +225,13 @@ defmodule GhostLine.ParserTest do
       end
     end
 
-    test "rejects invalid host, wildcard, and host_contains names" do
+    test "rejects invalid host and wildcard names" do
       assert_raise CompileError, ~r/host expects a lowercase literal host/, fn ->
         Parser.parse_string!("host \"Example.com\" do\n allow_all()\nend")
       end
 
       assert_raise CompileError, ~r/host_wildcard expects/, fn ->
         Parser.parse_string!("host_wildcard \"*.localhost\" do\n allow_all()\nend")
-      end
-
-      assert_raise CompileError, ~r/host_contains expects/, fn ->
-        Parser.parse_string!("host_contains \"bad/host\" do\n drop_fragment()\nend")
       end
     end
 
@@ -279,10 +254,6 @@ defmodule GhostLine.ParserTest do
 
       assert_raise CompileError, ~r/max_path_segments expects/, fn ->
         Parser.parse_string!("global do\n max_path_segments 0\nend")
-      end
-
-      assert_raise CompileError, ~r/allow_path_years expects/, fn ->
-        Parser.parse_string!(~s(global do\n allow_path_years min: "bad"\nend))
       end
 
       assert_raise CompileError, ~r/tag expects a literal atom/, fn ->
@@ -326,7 +297,7 @@ defmodule GhostLine.ParserTest do
       end
 
       assert_raise CompileError,
-                   ~r/expected a global, host, host_wildcard, or host_contains/,
+                   ~r/expected a global, host, or host_wildcard/,
                    fn ->
                      Parser.parse_string!("other \"a.com\" do\n allow_all()\nend")
                    end

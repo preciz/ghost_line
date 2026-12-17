@@ -101,17 +101,8 @@ defmodule GhostLine.Parser do
     end)
   end
 
-  defp parse_group!({:host_contains, meta, [substring, [do: block]]}, file, date_formats) do
-    if !valid_host?(substring) do
-      error!(file, meta, "host_contains expects a non-empty lowercase literal host substring")
-    end
-
-    parsed_rules = Enum.map(expressions(block), &parse_contains_rule!(&1, file, date_formats))
-    [{:host_contains, meta, build_host_rule(:host_contains, substring, parsed_rules, meta, file)}]
-  end
-
   defp parse_group!({_name, meta, _args}, file, _date_formats) do
-    error!(file, meta, "expected a global, host, host_wildcard, or host_contains rule group")
+    error!(file, meta, "expected a global, host, or host_wildcard rule group")
   end
 
   defp parse_group!(_expr, file, _date_formats) do
@@ -161,10 +152,6 @@ defmodule GhostLine.Parser do
     {:deny_url_fragments, Enum.map(strings, &String.downcase/1)}
   end
 
-  defp parse_global_rule!({:deny_query_prefixes, meta, [values]}, file, _df) do
-    {:deny_query_prefixes, non_empty_string_list!(values, "deny_query_prefixes", meta, file)}
-  end
-
   defp parse_global_rule!({:deny_path, meta, [pattern]}, file, _df) do
     {:deny_path, compile_regex!(pattern, "deny_path", meta, file)}
   end
@@ -178,24 +165,6 @@ defmodule GhostLine.Parser do
       {:max_path_segments, max}
     else
       error!(file, meta, "max_path_segments expects a positive integer")
-    end
-  end
-
-  defp parse_global_rule!({:allow_path_years, meta, [opts]}, file, _df) when is_list(opts) do
-    min_year = Keyword.get(opts, :min)
-    max_future = Keyword.get(opts, :max_future_years, 1)
-
-    valid_keys? =
-      Keyword.keyword?(opts) and Enum.all?(Keyword.keys(opts), &(&1 in [:min, :max_future_years]))
-
-    if valid_keys? and is_integer(min_year) and is_integer(max_future) and max_future >= 0 do
-      {:allow_path_years, %{min: min_year, max_future_years: max_future}}
-    else
-      error!(
-        file,
-        meta,
-        "allow_path_years expects min: integer and optional max_future_years: non_neg_integer"
-      )
     end
   end
 
@@ -219,9 +188,6 @@ defmodule GhostLine.Parser do
       {:deny_url_fragments, frags}, acc ->
         %{acc | deny_url_fragments: Enum.uniq(acc.deny_url_fragments ++ frags)}
 
-      {:deny_query_prefixes, prefixes}, acc ->
-        %{acc | deny_query_prefixes: Enum.uniq(acc.deny_query_prefixes ++ prefixes)}
-
       {:deny_path, regex}, acc ->
         %{acc | deny_paths: dedup_regexes(acc.deny_paths ++ [regex])}
 
@@ -230,9 +196,6 @@ defmodule GhostLine.Parser do
 
       {:max_path_segments, max}, acc ->
         %{acc | max_path_segments: max}
-
-      {:allow_path_years, years}, acc ->
-        %{acc | allow_path_years: years}
     end)
   end
 
@@ -284,10 +247,6 @@ defmodule GhostLine.Parser do
   end
 
   defp parse_host_rule!(expr, file, _df) do
-    parse_url_clean_rule!(expr, file)
-  end
-
-  defp parse_contains_rule!(expr, file, _df) do
     parse_url_clean_rule!(expr, file)
   end
 
@@ -423,30 +382,15 @@ defmodule GhostLine.Parser do
     %{ruleset | wildcards: wildcards}
   end
 
-  defp merge_group!(ruleset, {:host_contains, meta, incoming}, file) do
-    contains =
-      case Enum.find_index(ruleset.contains, &(&1.host == incoming.host)) do
-        nil ->
-          ruleset.contains ++ [incoming]
-
-        idx ->
-          List.update_at(ruleset.contains, idx, &merge_host_rules!(&1, incoming, meta, file))
-      end
-
-    %{ruleset | contains: contains}
-  end
-
   defp merge_global(a, b) do
     %Global{
       query_prefixes: Enum.uniq(a.query_prefixes ++ b.query_prefixes),
       operations: a.operations ++ b.operations,
       deny_extensions: Enum.uniq(a.deny_extensions ++ b.deny_extensions),
       deny_url_fragments: Enum.uniq(a.deny_url_fragments ++ b.deny_url_fragments),
-      deny_query_prefixes: Enum.uniq(a.deny_query_prefixes ++ b.deny_query_prefixes),
       deny_paths: dedup_regexes(a.deny_paths ++ b.deny_paths),
       deny_queries: dedup_regexes(a.deny_queries ++ b.deny_queries),
-      max_path_segments: b.max_path_segments || a.max_path_segments,
-      allow_path_years: b.allow_path_years || a.allow_path_years
+      max_path_segments: b.max_path_segments || a.max_path_segments
     }
   end
 

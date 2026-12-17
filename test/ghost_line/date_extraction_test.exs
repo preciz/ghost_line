@@ -2,24 +2,36 @@ defmodule GhostLine.DateExtractionTest do
   use ExUnit.Case, async: true
 
   defmodule CustomFormat do
-    def parse_ymd_slash(value) do
-      case Regex.run(~r/\b(\d{4})\/(\d{2})\/(\d{2})\b/, value, capture: :all_but_first) do
-        [y, m, d] ->
-          case Date.new(String.to_integer(y), String.to_integer(m), String.to_integer(d)) do
-            {:ok, date} -> date
-            _ -> nil
-          end
+    @german_months ~w(januar februar märz april mai juni juli august september oktober november dezember)
+                   |> Enum.with_index(1)
+                   |> Map.new()
 
-        _ ->
-          nil
-      end
-    end
+    @english_months %{
+      "january" => 1,
+      "february" => 2,
+      "march" => 3,
+      "april" => 4,
+      "may" => 5,
+      "june" => 6,
+      "july" => 7,
+      "august" => 8,
+      "september" => 9,
+      "october" => 10,
+      "november" => 11,
+      "december" => 12
+    }
+
+    def parse_dmy_de(value), do: GhostLine.Date.parse_month_name(value, @german_months)
+    def parse_en(value), do: GhostLine.Date.parse_month_name(value, @english_months)
   end
 
   defmodule DateRules do
     use GhostLine,
       match_www: [:dates],
-      date_formats: %{ymd_slash: {CustomFormat, :parse_ymd_slash}},
+      date_formats: %{
+        dmy_de: {CustomFormat, :parse_dmy_de},
+        en_month: {CustomFormat, :parse_en}
+      },
       source: """
       host "news.example.com" do
         date_from "head > meta[name='pubdate']",
@@ -34,8 +46,8 @@ defmodule GhostLine.DateExtractionTest do
 
         date_from ".dmy-date", format: :dmy, path_prefix: "/dmy/"
         date_from ".mdy-date", format: :mdy, path_prefix: "/mdy/"
-        date_from ".en-date", format: :dmy_en, path_prefix: "/en/"
-        date_from ".custom-date", format: :ymd_slash, path_prefix: "/custom/"
+        date_from ".ymd-date", format: :ymd, path_prefix: "/ymd/"
+        date_from ".en-date", format: :en_month, path_prefix: "/en/"
       end
 
       host "json.example.com" do
@@ -78,8 +90,8 @@ defmodule GhostLine.DateExtractionTest do
         <span class="german-date">Stand: 3. März 2025</span>
         <span class="dmy-date">14.02.2025</span>
         <span class="mdy-date">02/14/2025</span>
+        <span class="ymd-date">2025/06/07</span>
         <span class="en-date">Published March 5, 2025</span>
-        <span class="custom-date">2025/06/07</span>
       </body>
     </html>
     """
@@ -94,8 +106,8 @@ defmodule GhostLine.DateExtractionTest do
     assert DateRules.extract_date(tree, "https://news.example.com/de/1") == ~D[2025-03-03]
     assert DateRules.extract_date(tree, "https://news.example.com/dmy/1") == ~D[2025-02-14]
     assert DateRules.extract_date(tree, "https://news.example.com/mdy/1") == ~D[2025-02-14]
+    assert DateRules.extract_date(tree, "https://news.example.com/ymd/1") == ~D[2025-06-07]
     assert DateRules.extract_date(tree, "https://news.example.com/en/1") == ~D[2025-03-05]
-    assert DateRules.extract_date(tree, "https://news.example.com/custom/1") == ~D[2025-06-07]
 
     # Non-matching value_pattern returns nil
     bad_prefix_tree = parse(~s(<span class="german-date">Updated: 3. März 2025</span>))
