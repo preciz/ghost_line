@@ -10,31 +10,35 @@ defmodule GhostLine.Compiler.URLCleaner do
   def generate(%Ruleset{} = ruleset, regex_index, opts) do
     match_www? = Keyword.fetch!(opts, :match_www_url_cleaning?)
 
-    query_groups = collect_groups(ruleset, &has_query_rules?/1)
-    path_groups = collect_groups(ruleset, &(&1.operations != []))
+    query_exact = build_query_map(ruleset.hosts)
+    query_wildcard = build_query_map(ruleset.wildcards)
+    path_exact = build_path_map(ruleset.hosts, regex_index)
+    path_wildcard = build_path_map(ruleset.wildcards, regex_index)
 
-    quote do
-      unquote(public_api_ast())
+    runtime_data =
+      %{}
+      |> maybe_put_map(:query_exact, query_exact)
+      |> maybe_put_map(:query_wildcard, query_wildcard)
+      |> maybe_put_map(:path_exact, path_exact)
+      |> maybe_put_map(:path_wildcard, path_wildcard)
 
-      unquote(
-        param_matcher(:__gl_drop_global_query_param__, ruleset.global.query_matchers, false)
-      )
+    has_query? = map_size(query_exact) > 0 or map_size(query_wildcard) > 0
+    has_path? = map_size(path_exact) > 0 or map_size(path_wildcard) > 0
 
-      unquote_splicing(host_query_matchers(query_groups))
-      unquote(global_path_fn(ruleset.global.operations, regex_index))
-      unquote(query_dispatch_ast(query_groups, match_www?))
-      unquote(path_dispatch_ast(path_groups, regex_index, match_www?))
-    end
-  end
+    ast =
+      quote do
+        unquote(public_api_ast())
 
-  defp host_query_matchers(query_groups) do
-    for {group, idx} <- query_groups, group.query_matchers != [] do
-      param_matcher(
-        query_name(idx),
-        group.query_matchers,
-        quote(do: __gl_drop_global_query_param__(param))
-      )
-    end
+        unquote(
+          param_matcher(:__gl_drop_global_query_param__, ruleset.global.query_matchers, false)
+        )
+
+        unquote(global_path_fn(ruleset.global.operations, regex_index))
+        unquote(query_dispatch_ast(has_query?, match_www?))
+        unquote(path_dispatch_ast(has_path?, match_www?))
+      end
+
+    {runtime_data, ast}
   end
 
   defp public_api_ast do
@@ -86,39 +90,6 @@ defmodule GhostLine.Compiler.URLCleaner do
     end
   end
 
-  defp collect_groups(ruleset, filter_fn) do
-    exact =
-      ruleset.hosts
-      |> Map.values()
-      |> Enum.filter(filter_fn)
-      |> Enum.sort_by(& &1.host)
-
-    wildcards =
-      ruleset.wildcards
-      |> Map.values()
-      |> Enum.filter(filter_fn)
-      |> Enum.sort_by(& &1.host)
-
-    Enum.with_index(exact ++ wildcards)
-  end
-
-  defp split_id_maps(indexed_groups) do
-    exact =
-      for {group, idx} <- indexed_groups, group.kind == :host, into: %{}, do: {group.host, idx}
-
-    wildcards =
-      for {group, idx} <- indexed_groups,
-          group.kind == :host_wildcard,
-          into: %{},
-          do: {group.host, idx}
-
-    {exact, wildcards}
-  end
-
-  defp has_query_rules?(rule) do
-    rule.query_matchers != [] or rule.preserve != []
-  end
-
   defp param_matcher(name, matchers, fallback) do
     param = Macro.var(if(fallback == false, do: :_param, else: :param), __MODULE__)
 
@@ -150,210 +121,126 @@ defmodule GhostLine.Compiler.URLCleaner do
   end
 
   defp global_path_fn(operations, regex_index) do
+    compiled_ops = Enum.map(operations, &compile_path_op(&1, regex_index))
+
+    regexes_ast =
+      if Enum.any?(compiled_ops, &match?({:rewrite_path, _, _}, &1)) do
+        quote(do: __gl_runtime__().regexes)
+      else
+        quote(do: {})
+      end
+
     quote do
       defp __gl_clean_global_path__(url, %URI{} = uri) do
-        unquote(path_body(operations, regex_index))
+        URL.apply_path_ops(url, uri, unquote(Macro.escape(compiled_ops)), unquote(regexes_ast))
       end
     end
   end
 
-  defp query_dispatch_ast([], _match_www?) do
+  defp query_dispatch_ast(false, _match_www?) do
     quote do
       defp __gl_query_param_cleaner__(_host, _path), do: &__gl_drop_global_query_param__/1
     end
   end
 
-  defp query_dispatch_ast(query_groups, match_www?) do
-    {exact_map, wildcard_map} = split_id_maps(query_groups)
-
-    clauses =
-      Enum.map(query_groups, fn {group, idx} ->
-        path = Macro.var(if(uses_preserve_path?(group), do: :path, else: :_path), __MODULE__)
-
-        quote do
-          defp __gl_query_cleaner_by_id__(unquote(idx), unquote(path)),
-            do: unquote(query_capture(group, idx))
-        end
-      end)
-
+  defp query_dispatch_ast(true, match_www?) do
     quote do
-      @__gl_query_exact__ unquote(Macro.escape(exact_map))
-      @__gl_query_wildcard__ unquote(Macro.escape(wildcard_map))
-
       defp __gl_query_param_cleaner__(host, path) when is_binary(host) do
-        case Lookup.fetch(@__gl_query_exact__, @__gl_query_wildcard__, host, unquote(match_www?)) do
-          {:ok, idx} -> __gl_query_cleaner_by_id__(idx, path)
+        rt = __gl_runtime__()
+
+        case Lookup.fetch(rt.query_exact, rt.query_wildcard, host, unquote(match_www?)) do
+          {:ok, spec} -> URL.host_query_rejecter(spec, path, &__gl_drop_global_query_param__/1)
           :error -> &__gl_drop_global_query_param__/1
         end
       end
 
       defp __gl_query_param_cleaner__(_host, _path), do: &__gl_drop_global_query_param__/1
-
-      unquote_splicing(clauses)
     end
   end
 
-  defp path_dispatch_ast([], _regex_index, _match_www?) do
+  defp path_dispatch_ast(false, _match_www?) do
     quote do
       defp __gl_clean_host_path__(url, uri, _host), do: {url, uri}
     end
   end
 
-  defp path_dispatch_ast(path_groups, regex_index, match_www?) do
-    {exact_map, wildcard_map} = split_id_maps(path_groups)
-
-    clauses =
-      Enum.map(path_groups, fn {group, idx} ->
-        quote do
-          defp __gl_apply_path_ops__(unquote(idx), url, %URI{} = uri) do
-            unquote(path_body(group.operations, regex_index))
-          end
-        end
-      end)
-
+  defp path_dispatch_ast(true, match_www?) do
     quote do
-      @__gl_path_exact__ unquote(Macro.escape(exact_map))
-      @__gl_path_wildcard__ unquote(Macro.escape(wildcard_map))
-
       defp __gl_clean_host_path__(url, uri, host) when is_binary(host) do
-        case Lookup.fetch(@__gl_path_exact__, @__gl_path_wildcard__, host, unquote(match_www?)) do
-          {:ok, idx} -> __gl_apply_path_ops__(idx, url, uri)
+        rt = __gl_runtime__()
+
+        case Lookup.fetch(rt.path_exact, rt.path_wildcard, host, unquote(match_www?)) do
+          {:ok, ops} -> URL.apply_path_ops(url, uri, ops, rt.regexes)
           :error -> {url, uri}
         end
       end
 
       defp __gl_clean_host_path__(url, uri, _host), do: {url, uri}
-
-      unquote_splicing(clauses)
     end
   end
 
-  defp uses_preserve_path?(group) do
-    Enum.any?(group.preserve, fn {:preserve_query_params, selector, _params} ->
-      selector != :all
-    end)
-  end
-
-  defp path_body(operations, regex_index) do
-    steps = Enum.map(operations, &path_step(&1, regex_index))
-
-    quote do
-      cleaned = uri
-      unquote_splicing(steps)
-      if cleaned == uri, do: {url, uri}, else: {URI.to_string(cleaned), cleaned}
+  defp build_query_map(host_rules) do
+    for {host, rule} <- host_rules,
+        rule.query_matchers != [] or rule.preserve != [],
+        into: %{} do
+      {host, compile_query_spec(rule)}
     end
   end
 
-  defp path_step(:drop_fragment, _regex_index),
-    do: quote(do: cleaned = %URI{cleaned | fragment: nil})
+  defp compile_query_spec(rule) do
+    {drop_empty?, exact_params, prefixes} = split_matchers(rule.query_matchers)
 
-  defp path_step({:drop_query_params_on_path, selector, matchers}, _regex_index) do
-    {pattern, guard} =
-      case selector do
-        {:prefix, prefix} -> {quote(do: unquote(prefix) <> _rest), true}
-        {:paths, paths} -> {quote(do: path), quote(do: path in unquote(paths))}
-      end
-
-    clauses =
-      Enum.flat_map(matchers, fn
-        {:param, param_name} ->
-          {:fn, _, c1} = quote(do: fn unquote(param_name) -> true end)
-          {:fn, _, c2} = quote(do: fn unquote(param_name <> "=") <> _rest -> true end)
-          c1 ++ c2
-
-        {:prefix, param_prefix} ->
-          {:fn, _, c} = quote(do: fn unquote(param_prefix) <> _rest -> true end)
-          c
+    preserve =
+      Enum.map(rule.preserve, fn {:preserve_query_params, selector, params} ->
+        {compile_selector(selector), Map.from_keys(params, true)}
       end)
 
-    {:fn, _, fallback} = quote(do: fn _param -> false end)
-    reject? = {:fn, [], clauses ++ fallback}
+    %{
+      drop_empty?: drop_empty?,
+      exact_params: exact_params,
+      prefixes: prefixes,
+      preserve: preserve
+    }
+  end
 
-    quote do
-      cleaned =
-        case cleaned do
-          %URI{path: unquote(pattern), query: query} when is_binary(query) and unquote(guard) ->
-            %URI{cleaned | query: URL.filter_query(query, unquote(reject?))}
-
-          _ ->
-            cleaned
-        end
+  defp build_path_map(host_rules, regex_index) do
+    for {host, rule} <- host_rules, rule.operations != [], into: %{} do
+      {host, Enum.map(rule.operations, &compile_path_op(&1, regex_index))}
     end
   end
 
-  defp path_step({:truncate_query_at, marker}, _regex_index) do
-    quote do
-      cleaned = URL.truncate_query_at(cleaned, unquote(marker))
-    end
+  defp compile_path_op(:drop_fragment, _regex_index), do: :drop_fragment
+
+  defp compile_path_op({:truncate_query_at, marker}, _regex_index),
+    do: {:truncate_query_at, marker}
+
+  defp compile_path_op({:rewrite_path, regex, replacement}, regex_index) do
+    {:rewrite_path, PatternTable.index(regex_index, regex), replacement}
   end
 
-  defp path_step({:rewrite_path, regex, replacement}, regex_index) do
-    regex_call = PatternTable.lookup(regex_index, regex)
-
-    quote do
-      cleaned =
-        case cleaned do
-          %URI{path: nil} ->
-            cleaned
-
-          %URI{path: path} ->
-            re = unquote(regex_call)
-
-            if Regex.match?(re, path) do
-              %URI{cleaned | path: Regex.replace(re, path, unquote(replacement))}
-            else
-              cleaned
-            end
-        end
-    end
+  defp compile_path_op({:drop_query_params_on_path, selector, matchers}, _regex_index) do
+    {_drop_empty?, exact_params, prefixes} = split_matchers(matchers)
+    {:drop_query_params_on_path, compile_selector(selector), exact_params, prefixes}
   end
 
-  defp query_name(index), do: String.to_atom("__gl_drop_host_#{index}_query_param__")
+  defp split_matchers(matchers) do
+    Enum.reduce(matchers, {false, %{}, []}, fn
+      :empty, {_empty?, exact, prefixes} ->
+        {true, exact, prefixes}
 
-  defp query_capture(group, index) do
-    name =
-      if group.query_matchers == [],
-        do: :__gl_drop_global_query_param__,
-        else: query_name(index)
+      {:param, name}, {empty?, exact, prefixes} ->
+        {empty?, Map.put(exact, name, true), prefixes}
 
-    if group.preserve == [] do
-      quote(do: &unquote(name)(&1))
-    else
-      clauses =
-        for {:preserve_query_params, selector, params} <- group.preserve,
-            param_name <- params,
-            clause <- preserve_clauses(selector, param_name),
-            do: clause
-
-      {:fn, _, fallback} = quote(do: fn param -> unquote(name)(param) end)
-      {:fn, [], clauses ++ fallback}
-    end
+      {:prefix, prefix}, {empty?, exact, prefixes} ->
+        {empty?, exact, [prefix | prefixes]}
+    end)
+    |> then(fn {empty?, exact, prefixes} -> {empty?, exact, Enum.reverse(prefixes)} end)
   end
 
-  defp preserve_clauses(:all, param_name) do
-    {:fn, _, c1} = quote(do: fn unquote(param_name) -> false end)
-    {:fn, _, c2} = quote(do: fn unquote(param_name <> "=") <> _rest -> false end)
-    c1 ++ c2
-  end
+  defp compile_selector(:all), do: :all
+  defp compile_selector({:prefix, prefix}), do: {:prefix, prefix}
+  defp compile_selector({:paths, paths}), do: {:paths, Map.from_keys(paths, true)}
 
-  defp preserve_clauses(selector, param_name) do
-    guard =
-      case selector do
-        {:paths, paths} ->
-          quote(do: path in unquote(paths))
-
-        {:prefix, path_prefix} ->
-          quote do
-            is_binary(path) and byte_size(path) >= unquote(byte_size(path_prefix)) and
-              binary_part(path, 0, unquote(byte_size(path_prefix))) == unquote(path_prefix)
-          end
-      end
-
-    {:fn, _, c1} = quote(do: fn unquote(param_name) when unquote(guard) -> false end)
-
-    {:fn, _, c2} =
-      quote(do: fn unquote(param_name <> "=") <> _rest when unquote(guard) -> false end)
-
-    c1 ++ c2
-  end
+  defp maybe_put_map(acc, _key, map) when map_size(map) == 0, do: acc
+  defp maybe_put_map(acc, key, map), do: Map.put(acc, key, map)
 end

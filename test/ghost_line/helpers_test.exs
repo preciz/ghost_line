@@ -3,7 +3,28 @@ defmodule GhostLine.HelpersTest do
 
   alias GhostLine.Date, as: DateHelpers
   alias GhostLine.Guard
+  alias GhostLine.Runtime
   alias GhostLine.URL
+
+  describe "GhostLine.Runtime" do
+    test "encodes, caches, and reloads runtime state in persistent_term" do
+      mod = __MODULE__.RuntimeFixture
+      {v1, p1} = Runtime.encode(%{guard_exact: %{"a.com" => :allow}, regex_specs: [{"foo", "i"}]})
+
+      on_exit(fn -> :persistent_term.erase({mod, :ghost_line_runtime}) end)
+
+      assert :ok = Runtime.ensure_loaded(mod, v1, p1)
+      assert :ok = Runtime.ensure_loaded(mod, v1, p1)
+
+      assert {^v1, %Runtime{guard_exact: %{"a.com" => :allow}, regexes: {%Regex{}}}} =
+               :persistent_term.get({mod, :ghost_line_runtime})
+
+      {v2, p2} = Runtime.encode(%{guard_exact: %{"b.com" => :deny}, deny_substrings: ["/print/"]})
+      assert %Runtime{guard_exact: %{"b.com" => :deny}, deny_cp: cp} = Runtime.load(mod, v2, p2)
+      assert cp != nil
+      assert {^v2, _} = :persistent_term.get({mod, :ghost_line_runtime})
+    end
+  end
 
   describe "GhostLine.Guard" do
     test "handles nil, empty lists, multi-dot extensions, and unicode safely" do

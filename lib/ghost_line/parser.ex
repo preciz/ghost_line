@@ -9,6 +9,7 @@ defmodule GhostLine.Parser do
   alias GhostLine.Parser.Date, as: DateParser
   alias GhostLine.Ruleset
   alias GhostLine.Ruleset.{Global, HostRule}
+  alias GhostLine.URL
 
   @date_rule_names [:date_from, :date_from_json]
   @invalid_host_chars [" ", "\t", "\n", "\r", "*", "/", ":", "?", "#"]
@@ -94,11 +95,17 @@ defmodule GhostLine.Parser do
     end
 
     parsed_rules = Enum.map(expressions(block), &parse_host_rule!(&1, file, date_formats))
+    [first | rest] = targets
+    {first_kind, first_host} = classify_host_target(first)
+    template = build_host_rule(first_kind, first_host, parsed_rules, meta, file)
 
-    Enum.map(targets, fn target ->
-      {kind, host} = classify_host_target(target)
-      {kind, meta, build_host_rule(kind, host, parsed_rules, meta, file)}
-    end)
+    [
+      {first_kind, meta, template}
+      | Enum.map(rest, fn target ->
+          {kind, host} = classify_host_target(target)
+          {kind, meta, %{template | kind: kind, host: host}}
+        end)
+    ]
   end
 
   defp parse_group!({_name, meta, _args}, file, _date_formats) do
@@ -466,19 +473,46 @@ defmodule GhostLine.Parser do
   defp apply_allow_hosts(ruleset, []), do: ruleset
 
   defp apply_allow_hosts(ruleset, allow_hosts) do
-    targets = resolve_allow_hosts!(allow_hosts)
+    raw_targets = resolve_allow_hosts!(allow_hosts)
 
-    Enum.reduce(targets, ruleset, fn raw_target, acc ->
-      target = String.downcase(raw_target)
+    {hosts, wildcards} =
+      Enum.reduce(raw_targets, {ruleset.hosts, ruleset.wildcards}, fn raw_target,
+                                                                      {h_acc, w_acc} ->
+        if !is_binary(raw_target), do: invalid_allow_hosts!()
 
-      case classify_host_target(target) do
-        {:host, host} ->
-          %{acc | hosts: allow_host_in_map(acc.hosts, :host, host)}
+        target = URL.downcase_fast(raw_target)
 
-        {:host_wildcard, suffix} ->
-          %{acc | wildcards: allow_host_in_map(acc.wildcards, :host_wildcard, suffix)}
-      end
-    end)
+        case classify_and_validate_target!(target) do
+          {:host, host} ->
+            {allow_host_in_map(h_acc, :host, host), w_acc}
+
+          {:host_wildcard, suffix} ->
+            {h_acc, allow_host_in_map(w_acc, :host_wildcard, suffix)}
+        end
+      end)
+
+    %{ruleset | hosts: hosts, wildcards: wildcards}
+  end
+
+  defp classify_and_validate_target!("*." <> suffix) do
+    if valid_host?(suffix) and String.contains?(suffix, ".") do
+      {:host_wildcard, suffix}
+    else
+      invalid_allow_hosts!()
+    end
+  end
+
+  defp classify_and_validate_target!(host) do
+    if valid_host?(host) do
+      {:host, host}
+    else
+      invalid_allow_hosts!()
+    end
+  end
+
+  defp invalid_allow_hosts! do
+    raise ArgumentError,
+          "allow_hosts must contain only valid host or \"*.domain.tld\" wildcard strings"
   end
 
   defp allow_host_in_map(map, kind, host) do
@@ -499,27 +533,17 @@ defmodule GhostLine.Parser do
 
   defp resolve_allow_hosts!({mod, fun, args})
        when is_atom(mod) and is_atom(fun) and is_list(args) do
-    apply(mod, fun, args) |> validate_allow_host_list!()
+    case apply(mod, fun, args) do
+      list when is_list(list) -> list
+      _other -> raise ArgumentError, "allow_hosts MFA must return a list of host strings"
+    end
   end
 
-  defp resolve_allow_hosts!(list) when is_list(list), do: validate_allow_host_list!(list)
+  defp resolve_allow_hosts!(list) when is_list(list), do: list
 
   defp resolve_allow_hosts!(_other) do
     raise ArgumentError,
           "allow_hosts expects a list of host strings or an {m, f, a} tuple"
-  end
-
-  defp validate_allow_host_list!(list) when is_list(list) do
-    if Enum.all?(list, &(is_binary(&1) and valid_host_target?(String.downcase(&1)))) do
-      list
-    else
-      raise ArgumentError,
-            "allow_hosts must contain only valid host or \"*.domain.tld\" wildcard strings"
-    end
-  end
-
-  defp validate_allow_host_list!(_other) do
-    raise ArgumentError, "allow_hosts MFA must return a list of host strings"
   end
 
   # -- Helpers --
@@ -548,12 +572,23 @@ defmodule GhostLine.Parser do
   defp display_host(%HostRule{kind: :host_wildcard, host: suffix}), do: "*." <> suffix
   defp display_host(%HostRule{host: host}), do: host
 
-  defp valid_host?(host) when is_binary(host) do
-    host != "" and host == String.downcase(host) and
-      not String.contains?(host, @invalid_host_chars)
+  defp valid_host?(<<>>), do: false
+  defp valid_host?(host) when is_binary(host), do: scan_valid_host(host)
+  defp valid_host?(_host), do: false
+
+  defp scan_valid_host(<<>>), do: true
+
+  defp scan_valid_host(<<c, rest::binary>>)
+       when c < 128 and c not in [?\s, ?\t, ?\n, ?\r, ?*, ?/, ?:, ??, ?#] and
+              not (c >= ?A and c <= ?Z) do
+    scan_valid_host(rest)
   end
 
-  defp valid_host?(_host), do: false
+  defp scan_valid_host(<<c, _rest::binary>>) when c < 128, do: false
+
+  defp scan_valid_host(rest) do
+    rest == String.downcase(rest) and not String.contains?(rest, @invalid_host_chars)
+  end
 
   defp valid_wildcard?("*." <> suffix) do
     valid_host?(suffix) and String.contains?(suffix, ".")

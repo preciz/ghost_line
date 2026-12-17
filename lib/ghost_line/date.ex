@@ -23,6 +23,8 @@ defmodule GhostLine.Date do
   `allow_future_dates: true`), and invalid calendar dates return `nil`.
   """
 
+  alias GhostLine.Date.JSON, as: JSONRule
+
   @default_min_year 1990
 
   @dmy_regex ~r/\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/
@@ -44,23 +46,21 @@ defmodule GhostLine.Date do
   @spec builtin_formats() :: [atom()]
   def builtin_formats, do: [:iso8601, :dmy, :mdy, :ymd]
 
-  if Code.ensure_loaded?(Floki) do
-    @doc false
-    def extract(html_tree, selectors, attribute, format, value_pattern, min_year, allow_future?) do
-      html_tree
-      |> Floki.find(selectors)
-      |> Enum.find_value(fn element ->
-        value =
-          case attribute do
-            nil -> Floki.text(element, sep: " ")
-            name -> element |> Floki.attribute(name) |> List.first()
-          end
-
-        if is_nil(value_pattern) or (is_binary(value) and Regex.match?(value_pattern, value)) do
-          parse(value, format, min_year, allow_future?)
+  @doc false
+  def extract(html_tree, selectors, attribute, format, value_pattern, min_year, allow_future?) do
+    html_tree
+    |> Floki.find(selectors)
+    |> Enum.find_value(fn element ->
+      value =
+        case attribute do
+          nil -> Floki.text(element, sep: " ")
+          name -> element |> Floki.attribute(name) |> List.first()
         end
-      end)
-    end
+
+      if is_nil(value_pattern) or (is_binary(value) and Regex.match?(value_pattern, value)) do
+        parse(value, format, min_year, allow_future?)
+      end
+    end)
   end
 
   @doc false
@@ -222,6 +222,45 @@ defmodule GhostLine.Date do
     else
       _ -> nil
     end
+  end
+
+  @doc false
+  @spec extract_from_rules(
+          [map()],
+          String.t() | nil,
+          term(),
+          tuple(),
+          integer(),
+          boolean()
+        ) :: Date.t() | nil
+  def extract_from_rules(rules, path, html_tree, regexes, min_year, allow_future?) do
+    Enum.find_value(rules, fn rule ->
+      if path_matches_rule?(path, rule.prefix, rule.path_pattern_idx, regexes) do
+        eval_compiled_rule(rule, path, html_tree, regexes, min_year, allow_future?)
+      end
+    end)
+  end
+
+  defp path_matches_rule?(_path, nil, nil, _regexes), do: true
+  defp path_matches_rule?(nil, _prefix, _pattern_idx, _regexes), do: false
+
+  defp path_matches_rule?(path, prefix, pattern_idx, regexes) when is_binary(path) do
+    prefix_ok? = is_nil(prefix) or String.starts_with?(path, prefix)
+
+    prefix_ok? and
+      (is_nil(pattern_idx) or Regex.match?(elem(regexes, pattern_idx), path))
+  end
+
+  defp eval_compiled_rule(%{type: :selector} = rule, _path, html_tree, regexes, min_year, future?) do
+    target = if rule.head_only?, do: head_tree(html_tree), else: html_tree
+    value_pattern = if rule.value_pattern_idx, do: elem(regexes, rule.value_pattern_idx)
+    extract(target, rule.selectors, rule.attribute, rule.format, value_pattern, min_year, future?)
+  end
+
+  defp eval_compiled_rule(%{type: :json} = rule, path, html_tree, regexes, min_year, future?) do
+    target = if rule.head_only?, do: head_tree(html_tree), else: html_tree
+    id_pattern = if rule.id_path_pattern_idx, do: elem(regexes, rule.id_path_pattern_idx)
+    JSONRule.date(target, path, rule.config, id_pattern, min_year, future?)
   end
 
   defp valid_date(year, month, day, min_year, allow_future?) do

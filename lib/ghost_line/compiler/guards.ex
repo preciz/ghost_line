@@ -16,43 +16,62 @@ defmodule GhostLine.Compiler.Guards do
     exact_map = build_guard_map(ruleset.hosts, regex_index)
     wildcard_map = build_guard_map(ruleset.wildcards, regex_index)
     has_guards? = map_size(exact_map) > 0 or map_size(wildcard_map) > 0
-
-    allowed_exact_hosts = allowed_hosts_list(ruleset.hosts, & &1.host)
-    allowed_wildcards = allowed_hosts_list(ruleset.wildcards, &("*." <> &1.host))
+    has_allowed_exact? = Enum.any?(exact_map, fn {_h, entry} -> entry_allowed?(entry) end)
+    has_allowed_wildcards? = Enum.any?(wildcard_map, fn {_h, entry} -> entry_allowed?(entry) end)
 
     {has_global_checks?, global_ast} = global_check_ast(ruleset.global, regex_index)
 
     allow_host_expr = allow_host_ast(has_guards?, match_www?, default_allow?)
     allow_url_body = allow_url_body_ast(allow_host_expr, has_global_checks?)
     host_guard_body = host_guard_body_ast(has_guards?, match_www?, default_policy, default_allow?)
-    guard_attrs = guard_attrs_ast(has_guards?, exact_map, wildcard_map, regex_sources)
 
-    quote do
-      unquote(guard_attrs)
-      unquote(allow_url_api_ast(allow_url_body, global_ast))
-      unquote(host_guard_api_ast(host_guard_body, allowed_exact_hosts, allowed_wildcards))
-    end
+    runtime_data =
+      %{}
+      |> maybe_put_map(:guard_exact, exact_map)
+      |> maybe_put_map(:guard_wildcard, wildcard_map)
+      |> maybe_put_tuple(:regex_sources, has_guards?, regex_sources)
+
+    ast =
+      quote do
+        unquote(allow_url_api_ast(allow_url_body, global_ast))
+
+        unquote(
+          host_guard_api_ast(
+            host_guard_body,
+            has_allowed_exact?,
+            has_allowed_wildcards?
+          )
+        )
+      end
+
+    {runtime_data, ast}
   end
 
-  defp allowed_hosts_list(host_rules, formatter) do
-    host_rules
-    |> Map.values()
-    |> Enum.filter(&host_allowed?/1)
-    |> Enum.map(formatter)
-    |> Enum.sort()
-  end
+  defp maybe_put_map(acc, _key, map) when map_size(map) == 0, do: acc
+  defp maybe_put_map(acc, key, map), do: Map.put(acc, key, map)
+
+  defp maybe_put_tuple(acc, _key, false, _tuple), do: acc
+  defp maybe_put_tuple(acc, _key, true, tuple) when tuple_size(tuple) == 0, do: acc
+  defp maybe_put_tuple(acc, key, true, tuple), do: Map.put(acc, key, tuple)
+
+  defp entry_allowed?(:allow), do: true
+  defp entry_allowed?({:allow, _, _}), do: true
+  defp entry_allowed?({:scoped, _, _, _}), do: true
+  defp entry_allowed?(_other), do: false
 
   defp allow_host_ast(true, match_www?, default_allow?) do
     quote do
+      rt = __gl_runtime__()
+
       Guard.allow_by_host?(
-        @__gl_guard_exact__,
-        @__gl_guard_wildcard__,
+        rt.guard_exact,
+        rt.guard_wildcard,
         URL.normalize_host(host),
         path,
         query,
         unquote(match_www?),
         unquote(default_allow?),
-        &__gl_regexes__/0
+        rt.regexes
       )
     end
   end
@@ -76,13 +95,15 @@ defmodule GhostLine.Compiler.Guards do
 
   defp host_guard_body_ast(true, match_www?, default_policy, _default_allow?) do
     quote do
+      rt = __gl_runtime__()
+
       Guard.resolve(
-        @__gl_guard_exact__,
-        @__gl_guard_wildcard__,
+        rt.guard_exact,
+        rt.guard_wildcard,
         URL.normalize_host(host),
         unquote(match_www?),
         unquote(default_policy),
-        @__gl_regex_sources__
+        rt.regex_sources
       )
     end
   end
@@ -95,16 +116,6 @@ defmodule GhostLine.Compiler.Guards do
       unquote(Macro.escape(default_guard))
     end
   end
-
-  defp guard_attrs_ast(true, exact_map, wildcard_map, regex_sources) do
-    quote do
-      @__gl_guard_exact__ unquote(Macro.escape(exact_map))
-      @__gl_guard_wildcard__ unquote(Macro.escape(wildcard_map))
-      @__gl_regex_sources__ unquote(Macro.escape(regex_sources))
-    end
-  end
-
-  defp guard_attrs_ast(false, _exact_map, _wildcard_map, _regex_sources), do: quote(do: nil)
 
   defp allow_url_api_ast(allow_url_body, global_ast) do
     quote do
@@ -132,7 +143,13 @@ defmodule GhostLine.Compiler.Guards do
     end
   end
 
-  defp host_guard_api_ast(host_guard_body, allowed_exact_hosts, allowed_wildcards) do
+  defp host_guard_api_ast(host_guard_body, has_allowed_hosts?, has_wildcards?) do
+    allowed_hosts_body =
+      if has_allowed_hosts?, do: quote(do: __gl_runtime__().allowed_hosts), else: []
+
+    wildcard_hosts_body =
+      if has_wildcards?, do: quote(do: __gl_runtime__().wildcard_hosts), else: []
+
     quote do
       @doc """
       Returns the resolved `%GhostLine.Guard{}` struct for a host.
@@ -145,13 +162,13 @@ defmodule GhostLine.Compiler.Guards do
       Returns all compiled exact hosts that are allowed to be crawled.
       """
       @spec allowed_hosts() :: [String.t()]
-      def allowed_hosts, do: unquote(allowed_exact_hosts)
+      def allowed_hosts, do: unquote(allowed_hosts_body)
 
       @doc """
       Returns all compiled wildcard hosts (`"*.domain.tld"`) that are allowed to be crawled.
       """
       @spec wildcard_hosts() :: [String.t()]
-      def wildcard_hosts, do: unquote(allowed_wildcards)
+      def wildcard_hosts, do: unquote(wildcard_hosts_body)
     end
   end
 
@@ -200,15 +217,13 @@ defmodule GhostLine.Compiler.Guards do
       rule.deny_paths != [] or rule.deny_queries != []
   end
 
-  defp host_allowed?(%HostRule{policy: :deny}), do: false
-  defp host_allowed?(%HostRule{policy: :allow}), do: true
-  defp host_allowed?(%HostRule{allow_paths: [_ | _]}), do: true
-  defp host_allowed?(%HostRule{}), do: false
-
   defp global_check_ast(%Global{} = global, regex_index) do
     {ext_map, ext_fallback} = split_extensions(global.deny_extensions)
     deny_path_idxs = regex_indices(global.deny_paths, regex_index)
     deny_query_idxs = regex_indices(global.deny_queries, regex_index)
+    has_substrings? = global.deny_substrings != []
+    has_regexes? = deny_path_idxs != [] or deny_query_idxs != []
+    uses_rt? = has_substrings? or has_regexes?
 
     checks =
       []
@@ -221,16 +236,16 @@ defmodule GhostLine.Compiler.Guards do
           )
         end
       end)
-      |> maybe_add(global.deny_substrings != [], fn ->
+      |> maybe_add(has_substrings?, fn ->
         quote do
-          cp = __gl_deny_substrings_pattern__()
+          cp = rt.deny_cp
           Guard.allow_substrings?(uri.path, cp) and Guard.allow_substrings?(uri.query, cp)
         end
       end)
       |> maybe_add(global.max_path_segments != nil, fn ->
         quote(do: Guard.allow_segments?(uri.path, unquote(global.max_path_segments)))
       end)
-      |> maybe_add(deny_path_idxs != [] or deny_query_idxs != [], fn ->
+      |> maybe_add(has_regexes?, fn ->
         global_regex_check(deny_path_idxs, deny_query_idxs)
       end)
 
@@ -244,24 +259,32 @@ defmodule GhostLine.Compiler.Guards do
             quote(do: unquote(acc) and unquote(check))
           end)
 
-        {true, quote(do: def(allow_global_url?(%URI{} = uri), do: unquote(expr)))}
+        body = wrap_runtime_binding(expr, uses_rt?)
+        {true, quote(do: def(allow_global_url?(%URI{} = uri), do: unquote(body)))}
+    end
+  end
+
+  defp wrap_runtime_binding(expr, false), do: expr
+
+  defp wrap_runtime_binding(expr, true) do
+    quote do
+      rt = __gl_runtime__()
+      unquote(expr)
     end
   end
 
   defp global_regex_check(dp, []) do
-    quote(do: not Guard.any_index_match?(uri.path, unquote(dp), __gl_regexes__()))
+    quote(do: not Guard.any_index_match?(uri.path, unquote(dp), rt.regexes))
   end
 
   defp global_regex_check([], dq) do
-    quote(do: not Guard.any_index_match?(uri.query, unquote(dq), __gl_regexes__()))
+    quote(do: not Guard.any_index_match?(uri.query, unquote(dq), rt.regexes))
   end
 
   defp global_regex_check(dp, dq) do
     quote do
-      regexes = __gl_regexes__()
-
-      not Guard.any_index_match?(uri.path, unquote(dp), regexes) and
-        not Guard.any_index_match?(uri.query, unquote(dq), regexes)
+      not Guard.any_index_match?(uri.path, unquote(dp), rt.regexes) and
+        not Guard.any_index_match?(uri.query, unquote(dq), rt.regexes)
     end
   end
 

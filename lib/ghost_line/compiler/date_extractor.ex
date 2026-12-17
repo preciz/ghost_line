@@ -3,7 +3,6 @@ defmodule GhostLine.Compiler.DateExtractor do
 
   alias GhostLine.Compiler.PatternTable
   alias GhostLine.Date, as: DateHelpers
-  alias GhostLine.Date.JSON, as: JSONRule
   alias GhostLine.Lookup
   alias GhostLine.Ruleset
   alias GhostLine.URL
@@ -14,192 +13,98 @@ defmodule GhostLine.Compiler.DateExtractor do
     min_year = Keyword.fetch!(opts, :min_date_year)
     allow_future? = Keyword.fetch!(opts, :allow_future_dates?)
 
-    exact =
-      ruleset.hosts
-      |> Map.values()
-      |> Enum.filter(&(&1.date_rules != []))
-      |> Enum.sort_by(& &1.host)
+    exact_map = build_date_map(ruleset.hosts, regex_index)
+    wildcard_map = build_date_map(ruleset.wildcards, regex_index)
 
-    wildcards =
-      ruleset.wildcards
-      |> Map.values()
-      |> Enum.filter(&(&1.date_rules != []))
-      |> Enum.sort_by(& &1.host)
-
-    groups = Enum.with_index(exact ++ wildcards)
-
-    if groups == [] do
-      quote do
-        @doc """
-        Extracts a publication `Date` from a parsed HTML tree and URL using compiled date rules.
-        """
-        @spec extract_date(term(), String.t() | URI.t() | nil) :: Date.t() | nil
-        def extract_date(_html_tree, _url), do: nil
-      end
+    if map_size(exact_map) == 0 and map_size(wildcard_map) == 0 do
+      {%{},
+       quote do
+         @doc """
+         Extracts a publication `Date` from a parsed HTML tree and URL using compiled date rules.
+         """
+         @spec extract_date(Floki.html_tree(), String.t() | URI.t() | nil) :: Date.t() | nil
+         def extract_date(_html_tree, _url), do: nil
+       end}
     else
-      generate_dispatch(groups, regex_index, match_www?, min_year, allow_future?)
-    end
-  end
+      data =
+        %{}
+        |> maybe_put_map(:date_exact, exact_map)
+        |> maybe_put_map(:date_wildcard, wildcard_map)
 
-  defp generate_dispatch(groups, regex_index, match_www?, min_year, allow_future?) do
-    exact_map =
-      for {rule, idx} <- groups, rule.kind == :host, into: %{}, do: {rule.host, idx}
-
-    wildcard_map =
-      for {rule, idx} <- groups, rule.kind == :host_wildcard, into: %{}, do: {rule.host, idx}
-
-    clauses =
-      Enum.map(groups, fn {host_rule, idx} ->
-        host_clause(idx, host_rule, regex_index, min_year, allow_future?)
-      end)
-
-    quote do
-      @__gl_date_exact__ unquote(Macro.escape(exact_map))
-      @__gl_date_wildcard__ unquote(Macro.escape(wildcard_map))
-
-      @doc """
-      Extracts a publication `Date` from a parsed HTML tree and URL using compiled date rules.
-      """
-      @spec extract_date(term(), String.t() | URI.t() | nil) :: Date.t() | nil
-      def extract_date(html_tree, url) when is_binary(url) do
-        extract_date(html_tree, URI.parse(url))
-      end
-
-      def extract_date(html_tree, %URI{host: host, path: path}) when is_binary(host) do
-        Lookup.find_value(
-          @__gl_date_exact__,
-          @__gl_date_wildcard__,
-          URL.normalize_host(host),
-          unquote(match_www?),
-          fn idx -> __gl_extract_date_by_id__(idx, path, html_tree) end
-        )
-      end
-
-      def extract_date(_html_tree, _url), do: nil
-
-      unquote_splicing(clauses)
-    end
-  end
-
-  defp host_clause(idx, host_rule, regex_index, min_year, allow_future?) do
-    rules = host_rule.date_rules
-
-    uses_path? =
-      Enum.any?(rules, fn rule ->
-        rule.prefix != nil or Map.get(rule, :path_pattern) != nil or
-          Map.get(rule, :id_path_pattern) != nil
-      end)
-
-    path = Macro.var(if(uses_path?, do: :path, else: :_path), __MODULE__)
-
-    body =
-      rules
-      |> Enum.reverse()
-      |> Enum.reduce(nil, fn rule, fallback ->
-        call = rule_call(rule, regex_index, min_year, allow_future?)
-
-        if fallback == nil do
-          call
-        else
-          quote(do: unquote(call) || unquote(fallback))
-        end
-      end)
-
-    quote do
-      defp __gl_extract_date_by_id__(unquote(idx), unquote(path), html_tree) do
-        unquote(body)
-      end
-    end
-  end
-
-  defp rule_call(%{type: :json} = rule, regex_index, min_year, allow_future?) do
-    id_pattern_ast =
-      if rule.id_path_pattern do
-        PatternTable.lookup(regex_index, rule.id_path_pattern)
-      else
-        nil
-      end
-
-    quote do
-      JSONRule.date(
-        unquote(target_tree(rule.config.selectors)),
-        path,
-        unquote(Macro.escape(rule.config)),
-        unquote(id_pattern_ast),
-        unquote(min_year),
-        unquote(allow_future?)
-      )
-    end
-    |> wrap_path_guards(rule.prefix, rule.path_pattern, regex_index)
-  end
-
-  defp rule_call(%{type: :selector} = rule, regex_index, min_year, allow_future?) do
-    value_pattern_ast =
-      if rule.value_pattern do
-        PatternTable.lookup(regex_index, rule.value_pattern)
-      else
-        nil
-      end
-
-    quote do
-      DateHelpers.extract(
-        unquote(target_tree(rule.selectors)),
-        unquote(Macro.escape(rule.selectors)),
-        unquote(rule.attribute),
-        unquote(Macro.escape(rule.format)),
-        unquote(value_pattern_ast),
-        unquote(min_year),
-        unquote(allow_future?)
-      )
-    end
-    |> wrap_path_guards(rule.prefix, rule.path_pattern, regex_index)
-  end
-
-  defp target_tree(selectors) do
-    if Enum.all?(selectors, &head_selector?/1) do
-      quote(do: DateHelpers.head_tree(html_tree))
-    else
-      quote(do: html_tree)
-    end
-  end
-
-  defp head_selector?(%{__struct__: Floki.Selector, type: "head"}), do: true
-  defp head_selector?(_other), do: false
-
-  defp wrap_path_guards(call, nil, nil, _regex_index), do: call
-
-  defp wrap_path_guards(call, nil, pattern, regex_index) do
-    regex_call = PatternTable.lookup(regex_index, pattern)
-
-    quote do
-      if is_binary(path) and Regex.match?(unquote(regex_call), path) do
-        unquote(call)
-      end
-    end
-  end
-
-  defp wrap_path_guards(call, prefix, nil, _regex_index) do
-    quote do
-      case path do
-        unquote(prefix) <> _rest -> unquote(call)
-        _ -> nil
-      end
-    end
-  end
-
-  defp wrap_path_guards(call, prefix, pattern, regex_index) do
-    regex_call = PatternTable.lookup(regex_index, pattern)
-
-    quote do
-      case path do
-        unquote(prefix) <> _rest ->
-          if Regex.match?(unquote(regex_call), path) do
-            unquote(call)
+      ast =
+        quote do
+          @doc """
+          Extracts a publication `Date` from a parsed HTML tree and URL using compiled date rules.
+          """
+          @spec extract_date(Floki.html_tree(), String.t() | URI.t() | nil) :: Date.t() | nil
+          def extract_date(html_tree, url) when is_binary(url) do
+            extract_date(html_tree, URI.parse(url))
           end
 
-        _ ->
-          nil
-      end
+          def extract_date(html_tree, %URI{host: host, path: path}) when is_binary(host) do
+            rt = __gl_runtime__()
+
+            Lookup.find_value(
+              rt.date_exact,
+              rt.date_wildcard,
+              URL.normalize_host(host),
+              unquote(match_www?),
+              fn rules ->
+                DateHelpers.extract_from_rules(
+                  rules,
+                  path,
+                  html_tree,
+                  rt.regexes,
+                  unquote(min_year),
+                  unquote(allow_future?)
+                )
+              end
+            )
+          end
+
+          def extract_date(_html_tree, _url), do: nil
+        end
+
+      {data, ast}
     end
   end
+
+  defp build_date_map(host_rules, regex_index) do
+    for {host, rule} <- host_rules, rule.date_rules != [], into: %{} do
+      {host, Enum.map(rule.date_rules, &compile_date_rule(&1, regex_index))}
+    end
+  end
+
+  defp compile_date_rule(%{type: :selector} = rule, regex_index) do
+    %{
+      type: :selector,
+      prefix: rule.prefix,
+      path_pattern_idx: maybe_index(rule.path_pattern, regex_index),
+      head_only?: Enum.all?(rule.selectors, &head_selector?/1),
+      selectors: rule.selectors,
+      attribute: rule.attribute,
+      format: rule.format,
+      value_pattern_idx: maybe_index(rule.value_pattern, regex_index)
+    }
+  end
+
+  defp compile_date_rule(%{type: :json} = rule, regex_index) do
+    %{
+      type: :json,
+      prefix: rule.prefix,
+      path_pattern_idx: maybe_index(rule.path_pattern, regex_index),
+      head_only?: Enum.all?(rule.config.selectors, &head_selector?/1),
+      config: rule.config,
+      id_path_pattern_idx: maybe_index(rule.id_path_pattern, regex_index)
+    }
+  end
+
+  defp maybe_index(nil, _regex_index), do: nil
+  defp maybe_index(regex, regex_index), do: PatternTable.index(regex_index, regex)
+
+  defp head_selector?(%Floki.Selector{type: "head"}), do: true
+  defp head_selector?(_other), do: false
+
+  defp maybe_put_map(acc, _key, map) when map_size(map) == 0, do: acc
+  defp maybe_put_map(acc, key, map), do: Map.put(acc, key, map)
 end

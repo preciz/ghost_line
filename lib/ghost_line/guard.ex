@@ -111,7 +111,7 @@ defmodule GhostLine.Guard do
           String.t() | nil,
           boolean(),
           boolean(),
-          (-> tuple())
+          tuple()
         ) :: boolean()
   def allow_by_host?(
         exact_map,
@@ -121,14 +121,14 @@ defmodule GhostLine.Guard do
         query,
         match_www?,
         default_allow?,
-        regexes_fn
+        regexes
       ) do
-    case eval_exact(exact_map, host, path, query, match_www?, regexes_fn) do
+    case eval_exact(exact_map, host, path, query, match_www?, regexes) do
       {:ok, allowed?} ->
         allowed?
 
       :none ->
-        case eval_wildcard(wildcard_map, host, path, query, regexes_fn) do
+        case eval_wildcard(wildcard_map, host, path, query, regexes) do
           {:ok, allowed?} -> allowed?
           :none -> default_allow?
         end
@@ -149,56 +149,53 @@ defmodule GhostLine.Guard do
   defp default_guard(:allow), do: %__MODULE__{policy: :allow, allow?: true}
   defp default_guard(:deny), do: %__MODULE__{policy: :deny, allow?: false}
 
-  defp eval_exact(exact_map, _host, _path, _query, _match_www?, _regexes_fn)
+  defp eval_exact(exact_map, _host, _path, _query, _match_www?, _regexes)
        when map_size(exact_map) == 0,
        do: :none
 
-  defp eval_exact(exact_map, host, path, query, match_www?, regexes_fn) do
-    case eval_entry(Map.get(exact_map, host), path, query, regexes_fn) do
+  defp eval_exact(exact_map, host, path, query, match_www?, regexes) do
+    case eval_entry(Map.get(exact_map, host), path, query, regexes) do
       {:ok, _} = decided ->
         decided
 
       :none when match_www? ->
-        eval_entry(Map.get(exact_map, URL.www_variant(host)), path, query, regexes_fn)
+        eval_entry(Map.get(exact_map, URL.www_variant(host)), path, query, regexes)
 
       :none ->
         :none
     end
   end
 
-  defp eval_wildcard(wildcard_map, _host, _path, _query, _regexes_fn)
+  defp eval_wildcard(wildcard_map, _host, _path, _query, _regexes)
        when map_size(wildcard_map) == 0,
        do: :none
 
-  defp eval_wildcard(wildcard_map, host, path, query, regexes_fn) do
-    eval_wildcard_suffixes(URL.wildcard_suffixes(host), wildcard_map, path, query, regexes_fn)
+  defp eval_wildcard(wildcard_map, host, path, query, regexes) do
+    eval_wildcard_suffixes(URL.wildcard_suffixes(host), wildcard_map, path, query, regexes)
   end
 
-  defp eval_wildcard_suffixes([], _wildcard_map, _path, _query, _regexes_fn), do: :none
+  defp eval_wildcard_suffixes([], _wildcard_map, _path, _query, _regexes), do: :none
 
-  defp eval_wildcard_suffixes([suffix | rest], wildcard_map, path, query, regexes_fn) do
-    case eval_entry(Map.get(wildcard_map, suffix), path, query, regexes_fn) do
+  defp eval_wildcard_suffixes([suffix | rest], wildcard_map, path, query, regexes) do
+    case eval_entry(Map.get(wildcard_map, suffix), path, query, regexes) do
       {:ok, _} = decided -> decided
-      :none -> eval_wildcard_suffixes(rest, wildcard_map, path, query, regexes_fn)
+      :none -> eval_wildcard_suffixes(rest, wildcard_map, path, query, regexes)
     end
   end
 
-  defp eval_entry(nil, _path, _query, _regexes_fn), do: :none
-  defp eval_entry(:allow, _path, _query, _regexes_fn), do: {:ok, true}
-  defp eval_entry(:deny, _path, _query, _regexes_fn), do: {:ok, false}
+  defp eval_entry(nil, _path, _query, _regexes), do: :none
+  defp eval_entry(:allow, _path, _query, _regexes), do: {:ok, true}
+  defp eval_entry(:deny, _path, _query, _regexes), do: {:ok, false}
 
-  defp eval_entry({:allow, dp, dq}, path, query, regexes_fn) do
-    regexes = regexes_fn.()
+  defp eval_entry({:allow, dp, dq}, path, query, regexes) do
     {:ok, not denied?(path, query, dp, dq, regexes)}
   end
 
-  defp eval_entry({:scoped, ap, dp, dq}, path, query, regexes_fn) do
-    regexes = regexes_fn.()
+  defp eval_entry({:scoped, ap, dp, dq}, path, query, regexes) do
     {:ok, not denied?(path, query, dp, dq, regexes) and any_index_match?(path, ap, regexes)}
   end
 
-  defp eval_entry({:inherit, dp, dq}, path, query, regexes_fn) do
-    regexes = regexes_fn.()
+  defp eval_entry({:inherit, dp, dq}, path, query, regexes) do
     if denied?(path, query, dp, dq, regexes), do: {:ok, false}, else: :none
   end
 

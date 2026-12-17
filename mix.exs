@@ -1,7 +1,7 @@
 defmodule GhostLine.MixProject do
   use Mix.Project
 
-  @version "0.1.0"
+  @version "0.2.0"
   @source_url "https://github.com/preciz/ghost_line"
 
   def project do
@@ -90,7 +90,7 @@ defmodule GhostLine.MixProject do
 
   defp deps do
     [
-      {:floki, "~> 0.37", optional: true},
+      {:floki, "~> 0.37"},
       {:ex_doc, "~> 0.40", only: :dev, runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:stream_data, "~> 1.2", only: :test}

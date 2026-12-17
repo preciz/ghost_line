@@ -28,78 +28,15 @@ defmodule GhostLine.Compiler.PatternTable do
   def index(table, %Regex{} = regex), do: Map.fetch!(table, key(regex))
 
   @doc false
-  @spec lookup(t(), Regex.t()) :: Macro.t()
-  def lookup(table, %Regex{} = regex) do
-    idx = index(table, regex)
-    quote(do: elem(__gl_regexes__(), unquote(idx)))
+  @spec runtime_data([Regex.t()], [String.t()]) :: map()
+  def runtime_data(regexes, substrings) do
+    %{}
+    |> maybe_put(:regex_specs, Enum.map(regexes, &key/1))
+    |> maybe_put(:deny_substrings, substrings)
   end
 
-  @doc false
-  @spec generate([Regex.t()], [String.t()]) :: Macro.t()
-  def generate([], []) do
-    quote do
-      defp __gl_regexes__, do: {}
-    end
-  end
-
-  def generate(regexes, substrings) do
-    entries = Enum.map(regexes, &key/1)
-    version = :erlang.md5(:erlang.term_to_binary({entries, substrings}))
-
-    regex_inits =
-      Enum.map(entries, fn {source, opts} ->
-        quote(do: Regex.compile!(unquote(source), unquote(opts)))
-      end)
-
-    substrings_init = substrings_init_ast(substrings)
-
-    quote do
-      @on_load :__gl_load_patterns__
-
-      @doc false
-      def __gl_load_patterns__ do
-        case :persistent_term.get({__MODULE__, :ghost_line_patterns}, nil) do
-          {unquote(version), _regexes, _cp} ->
-            :ok
-
-          _ ->
-            :persistent_term.put(
-              {__MODULE__, :ghost_line_patterns},
-              {unquote(version), __gl_compile_regexes__(), unquote(substrings_init)}
-            )
-        end
-      end
-
-      defp __gl_compile_regexes__, do: {unquote_splicing(regex_inits)}
-
-      defp __gl_regexes__ do
-        case :persistent_term.get({__MODULE__, :ghost_line_patterns}, nil) do
-          {unquote(version), patterns, _cp} -> patterns
-          _ -> __gl_compile_regexes__()
-        end
-      end
-
-      unquote(substrings_fn_ast(version, substrings))
-    end
-  end
-
-  defp substrings_init_ast([]), do: nil
-
-  defp substrings_init_ast(substrings),
-    do: quote(do: :binary.compile_pattern(unquote(substrings)))
-
-  defp substrings_fn_ast(_version, []), do: quote(do: nil)
-
-  defp substrings_fn_ast(version, substrings) do
-    quote do
-      defp __gl_deny_substrings_pattern__ do
-        case :persistent_term.get({__MODULE__, :ghost_line_patterns}, nil) do
-          {unquote(version), _regexes, cp} -> cp
-          _ -> :binary.compile_pattern(unquote(substrings))
-        end
-      end
-    end
-  end
+  defp maybe_put(map, _key, []), do: map
+  defp maybe_put(map, key, values), do: Map.put(map, key, values)
 
   defp global_regexes(%Global{} = global) do
     op_regexes(global.operations) ++ global.deny_paths ++ global.deny_queries
@@ -107,9 +44,14 @@ defmodule GhostLine.Compiler.PatternTable do
 
   defp host_map_regexes(map) do
     map
-    |> Map.values()
-    |> Enum.sort_by(& &1.host)
-    |> Enum.flat_map(&host_rule_regexes/1)
+    |> Enum.reduce([], fn {_host, rule}, acc ->
+      case host_rule_regexes(rule) do
+        [] -> acc
+        regexes -> [{rule.host, regexes} | acc]
+      end
+    end)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.flat_map(&elem(&1, 1))
   end
 
   defp host_rule_regexes(%HostRule{} = rule) do

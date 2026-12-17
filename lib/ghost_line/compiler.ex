@@ -6,6 +6,7 @@ defmodule GhostLine.Compiler do
   alias GhostLine.Compiler.{DateExtractor, Guards, Metadata, PatternTable, URLCleaner}
   alias GhostLine.Date, as: DateHelpers
   alias GhostLine.Parser
+  alias GhostLine.Runtime
 
   @allowed_opts [
     :rules,
@@ -42,6 +43,19 @@ defmodule GhostLine.Compiler do
     regex_sources = regexes |> Enum.map(& &1.source) |> List.to_tuple()
     compile_opts = build_compile_opts(opts)
 
+    pattern_data = PatternTable.runtime_data(regexes, substrings)
+    {url_data, url_ast} = URLCleaner.generate(ruleset, regex_index, compile_opts)
+    {guard_data, guard_ast} = Guards.generate(ruleset, regex_index, regex_sources, compile_opts)
+    {date_data, date_ast} = DateExtractor.generate(ruleset, regex_index, compile_opts)
+    {meta_data, meta_ast} = Metadata.generate(ruleset, compile_opts)
+
+    static_data =
+      pattern_data
+      |> Map.merge(url_data)
+      |> Map.merge(guard_data)
+      |> Map.merge(date_data)
+      |> Map.merge(meta_data)
+
     external_resources =
       Enum.map(ruleset.files, fn file ->
         quote(do: @external_resource(unquote(file)))
@@ -49,11 +63,35 @@ defmodule GhostLine.Compiler do
 
     quote do
       unquote_splicing(external_resources)
-      unquote(PatternTable.generate(regexes, substrings))
-      unquote(URLCleaner.generate(ruleset, regex_index, compile_opts))
-      unquote(Guards.generate(ruleset, regex_index, regex_sources, compile_opts))
-      unquote(DateExtractor.generate(ruleset, regex_index, compile_opts))
-      unquote(Metadata.generate(ruleset, compile_opts))
+      unquote(runtime_ast(static_data))
+      unquote(url_ast)
+      unquote(guard_ast)
+      unquote(date_ast)
+      unquote(meta_ast)
+    end
+  end
+
+  defp runtime_ast(static_data) when map_size(static_data) == 0, do: quote(do: nil)
+
+  defp runtime_ast(static_data) do
+    {version, payload} = Runtime.encode(static_data)
+
+    quote do
+      @on_load :__gl_load_runtime__
+
+      defp __gl_payload__, do: unquote(payload)
+
+      @doc false
+      def __gl_load_runtime__ do
+        Runtime.ensure_loaded(__MODULE__, unquote(version), __gl_payload__())
+      end
+
+      defp __gl_runtime__ do
+        case :persistent_term.get({__MODULE__, :ghost_line_runtime}, nil) do
+          {unquote(version), runtime} -> runtime
+          _ -> Runtime.load(__MODULE__, unquote(version), __gl_payload__())
+        end
+      end
     end
   end
 

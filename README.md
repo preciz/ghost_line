@@ -13,19 +13,18 @@ extraction, and per-host tags and metadata.
 ## Why GhostLine
 
 * **Zero runtime state:** No GenServers, no ETS tables, and no caches to warm or
-  invalidate. Host lookups compile to BEAM constant-pool maps (scaling to
-  100k+ hosts) and query cleaners compile to BEAM binary prefix matchers.
+  invalidate. Host lookup tables, compiled regexes, and `deny_substrings`
+  patterns are packed into a compressed payload and loaded once on `@on_load`
+  into a versioned `:persistent_term` (compiling 75k+ hosts in under a second),
+  while global query cleaners compile to BEAM binary prefix matchers.
 * **Safe literal parser:** Parses `.exs` files with `Code.string_to_quoted!/2`
   without evaluating Elixir code. Invalid regexes, bad CSS selectors, or
   duplicate groups fail `mix compile` with file and line numbers.
 * **Single or split rule files:** Put all rules for a host in one file, or split
   URL cleaning, date rules, and host guards across separate files that merge at
   compile time.
-* **OTP-safe pattern cache:** All regexes and `deny_substrings` patterns are
-  validated at compile time, deduplicated, and compiled once on `@on_load` into
-  a versioned `:persistent_term`.
-* **Minimal dependencies:** Zero required dependencies (uses built-in `JSON`).
-  Add `:floki` only if you use HTML date extraction rules.
+* **Minimal dependencies:** Only `:floki` for HTML CSS selector parsing (uses
+  Elixir's built-in `JSON`).
 
 ## Installation
 
@@ -34,9 +33,7 @@ Add `ghost_line` to your dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:ghost_line, "~> 0.1.0"},
-    # Optional: required only for HTML date extraction rules
-    {:floki, "~> 0.37"}
+    {:ghost_line, "~> 0.2.0"}
   ]
 end
 ```
@@ -115,7 +112,7 @@ false = MyApp.CrawlRules.allow_url?("https://www.example.com/articles/archive/1"
 ["www.example.com"] = MyApp.CrawlRules.allowed_hosts()
 ["*.example.org"] = MyApp.CrawlRules.wildcard_hosts()
 
-# HTML publication-date extraction (requires :floki)
+# HTML publication-date extraction
 {:ok, tree} = Floki.parse_document(html)
 ~D[2026-03-14] = MyApp.CrawlRules.extract_date(tree, "https://www.example.com/articles/1")
 

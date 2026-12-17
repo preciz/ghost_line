@@ -24,7 +24,7 @@ defmodule GhostLine do
   1. **URL cleaning:** `clean_url/1`, `clean_url/2`, `clean_query/2`, `clean_path/2`
   2. **Crawl scope guards:** `allow_url?/1`, `allow_global_url?/1`, `host_guard/1`,
      `allowed_hosts/0`, `wildcard_hosts/0`
-  3. **HTML publication dates (optional `:floki` dep):** `extract_date/2`
+  3. **HTML publication dates:** `extract_date/2`
   4. **Host tags and metadata:** `tags/1`, `tagged?/2`, `hosts_with_tag/1`,
      `meta/1`, `meta/2`, `meta/3`, `hosts_with_meta/1`, `hosts_with_meta/2`
 

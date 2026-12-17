@@ -147,4 +147,105 @@ defmodule GhostLine.URL do
       {offset, _length} -> %URI{uri | query: binary_part(query, 0, offset)}
     end
   end
+
+  @doc false
+  @spec host_query_rejecter(map(), String.t() | nil, (String.t() -> boolean())) ::
+          (String.t() -> boolean())
+  def host_query_rejecter(spec, path, global_reject?) do
+    preserved = matching_preserved_params(spec.preserve, path)
+
+    fn part ->
+      key = query_param_key(part)
+
+      if preserved_param?(preserved, key) do
+        false
+      else
+        drop_host_param?(part, key, spec) or global_reject?.(part)
+      end
+    end
+  end
+
+  defp preserved_param?(preserved, key),
+    do: map_size(preserved) > 0 and Map.has_key?(preserved, key)
+
+  defp drop_host_param?("", _key, %{drop_empty?: true}), do: true
+
+  defp drop_host_param?(part, key, %{exact_params: exact, prefixes: prefixes}) do
+    (map_size(exact) > 0 and Map.has_key?(exact, key)) or
+      (prefixes != [] and Enum.any?(prefixes, &String.starts_with?(part, &1)))
+  end
+
+  @doc false
+  @spec apply_path_ops(String.t(), URI.t(), [term()], tuple()) :: {String.t(), URI.t()}
+  def apply_path_ops(url, %URI{} = uri, ops, regexes) do
+    cleaned = Enum.reduce(ops, uri, &apply_path_op(&1, &2, regexes))
+    if cleaned == uri, do: {url, uri}, else: {URI.to_string(cleaned), cleaned}
+  end
+
+  defp apply_path_op(:drop_fragment, %URI{} = uri, _regexes) do
+    %URI{uri | fragment: nil}
+  end
+
+  defp apply_path_op({:truncate_query_at, marker}, %URI{} = uri, _regexes) do
+    truncate_query_at(uri, marker)
+  end
+
+  defp apply_path_op({:rewrite_path, _regex_idx, _replacement}, %URI{path: nil} = uri, _regexes) do
+    uri
+  end
+
+  defp apply_path_op({:rewrite_path, regex_idx, replacement}, %URI{path: path} = uri, regexes) do
+    re = elem(regexes, regex_idx)
+
+    if Regex.match?(re, path),
+      do: %URI{uri | path: Regex.replace(re, path, replacement)},
+      else: uri
+  end
+
+  defp apply_path_op(
+         {:drop_query_params_on_path, selector, exact_params, prefixes},
+         %URI{path: path, query: query} = uri,
+         _regexes
+       )
+       when is_binary(query) do
+    if path_selector_matches?(selector, path) do
+      reject? = fn part ->
+        (map_size(exact_params) > 0 and Map.has_key?(exact_params, query_param_key(part))) or
+          (prefixes != [] and Enum.any?(prefixes, &String.starts_with?(part, &1)))
+      end
+
+      %URI{uri | query: filter_query(query, reject?)}
+    else
+      uri
+    end
+  end
+
+  defp apply_path_op({:drop_query_params_on_path, _, _, _}, %URI{} = uri, _regexes), do: uri
+
+  defp matching_preserved_params([], _path), do: %{}
+
+  defp matching_preserved_params(preserve_rules, path) do
+    Enum.reduce(preserve_rules, %{}, fn {selector, params_map}, acc ->
+      if path_selector_matches?(selector, path), do: merge_params(acc, params_map), else: acc
+    end)
+  end
+
+  defp merge_params(acc, params_map) when map_size(acc) == 0, do: params_map
+  defp merge_params(acc, params_map), do: Map.merge(acc, params_map)
+
+  defp path_selector_matches?(:all, _path), do: true
+  defp path_selector_matches?(_selector, nil), do: false
+
+  defp path_selector_matches?({:prefix, prefix}, path) when is_binary(path),
+    do: String.starts_with?(path, prefix)
+
+  defp path_selector_matches?({:paths, paths_map}, path) when is_binary(path),
+    do: Map.has_key?(paths_map, path)
+
+  defp query_param_key(part) do
+    case :binary.match(part, "=") do
+      {offset, 1} -> binary_part(part, 0, offset)
+      :nomatch -> part
+    end
+  end
 end

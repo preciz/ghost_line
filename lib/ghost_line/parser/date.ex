@@ -1,12 +1,12 @@
 defmodule GhostLine.Parser.Date do
   @moduledoc false
 
+  alias Floki.Selector.Parser, as: SelectorParser
   alias GhostLine.Date, as: DateHelpers
   alias GhostLine.Parser
 
   def parse_rule!({:date_from, meta, [selector, opts]}, file, date_formats)
       when is_binary(selector) and is_list(opts) do
-    ensure_floki!(file, meta)
     options!(opts, [:format, :attribute, :path_prefix, :path_pattern, :value_pattern], meta, file)
 
     format = resolve_format!(Keyword.get(opts, :format), date_formats, meta, file)
@@ -24,8 +24,6 @@ defmodule GhostLine.Parser.Date do
 
   def parse_rule!({:date_from_json, meta, [selector, opts]}, file, date_formats)
       when is_binary(selector) and is_list(opts) do
-    ensure_floki!(file, meta)
-
     options!(
       opts,
       [
@@ -82,12 +80,6 @@ defmodule GhostLine.Parser.Date do
 
   def parse_rule!({name, meta, _args}, file, _date_formats) do
     error!(file, meta, "invalid #{name} rule arguments")
-  end
-
-  defp ensure_floki!(file, meta) do
-    unless Code.ensure_loaded?(Floki) do
-      error!(file, meta, "HTML date rules require the optional :floki dependency")
-    end
   end
 
   defp resolve_format!(format, custom_formats, meta, file) do
@@ -223,19 +215,13 @@ defmodule GhostLine.Parser.Date do
     )
   end
 
-  if Code.ensure_loaded?(Floki) do
-    defp selector!(selector, meta, file) do
-      if String.trim(selector) == "", do: error!(file, meta, "CSS selector cannot be empty")
+  defp selector!(selector, meta, file) do
+    if String.trim(selector) == "", do: error!(file, meta, "CSS selector cannot be empty")
 
-      try do
-        Floki.Selector.Parser.parse(selector)
-      rescue
-        error -> error!(file, meta, "invalid CSS selector: #{Exception.message(error)}")
-      end
-    end
-  else
-    defp selector!(_selector, meta, file) do
-      error!(file, meta, "HTML date rules require the optional :floki dependency")
+    try do
+      SelectorParser.parse(selector)
+    rescue
+      error -> error!(file, meta, "invalid CSS selector: #{Exception.message(error)}")
     end
   end
 
