@@ -24,9 +24,9 @@ extraction, and per-host tags and metadata.
 * **Single or split rule files:** Put all rules for a host in one file, or split
   URL cleaning, date rules, and host guards across separate files that merge at
   compile time.
-* **OTP-safe pattern cache:** All compiled regexes and `deny_substrings`
-  patterns are deduplicated and imported/compiled once on `@on_load` into a
-  versioned `:persistent_term`.
+* **OTP-safe pattern cache:** All regexes and `deny_substrings` patterns are
+  validated at compile time, deduplicated, and compiled once on `@on_load` into
+  a versioned `:persistent_term`.
 * **Minimal dependencies:** Zero required dependencies (uses built-in `JSON`).
   Add `:floki` only if you use HTML date extraction rules.
 

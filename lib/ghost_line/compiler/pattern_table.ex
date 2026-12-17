@@ -43,11 +43,14 @@ defmodule GhostLine.Compiler.PatternTable do
   end
 
   def generate(regexes, substrings) do
-    version =
-      :erlang.md5(:erlang.term_to_binary({Enum.map(regexes, &key/1), substrings}))
+    entries = Enum.map(regexes, &key/1)
+    version = :erlang.md5(:erlang.term_to_binary({entries, substrings}))
 
-    regex_inits = Enum.map(regexes, &quote(do: Regex.import(unquote(Macro.escape(&1)))))
-    regex_fallback = {:{}, [], Enum.map(regexes, &Macro.escape/1)}
+    regex_inits =
+      Enum.map(entries, fn {source, opts} ->
+        quote(do: Regex.compile!(unquote(source), unquote(opts)))
+      end)
+
     substrings_init = substrings_init_ast(substrings)
 
     quote do
@@ -62,15 +65,17 @@ defmodule GhostLine.Compiler.PatternTable do
           _ ->
             :persistent_term.put(
               {__MODULE__, :ghost_line_patterns},
-              {unquote(version), {unquote_splicing(regex_inits)}, unquote(substrings_init)}
+              {unquote(version), __gl_compile_regexes__(), unquote(substrings_init)}
             )
         end
       end
 
+      defp __gl_compile_regexes__, do: {unquote_splicing(regex_inits)}
+
       defp __gl_regexes__ do
         case :persistent_term.get({__MODULE__, :ghost_line_patterns}, nil) do
           {unquote(version), patterns, _cp} -> patterns
-          _ -> unquote(regex_fallback)
+          _ -> __gl_compile_regexes__()
         end
       end
 
