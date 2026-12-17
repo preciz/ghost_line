@@ -61,6 +61,7 @@ defmodule GhostLine.MixProject do
       main: "GhostLine",
       source_ref: "v#{@version}",
       source_url: @source_url,
+      assets: %{"assets" => "assets"},
       extras: ["README.md", "CHANGELOG.md", "LICENSE"],
       groups_for_modules: [
         "Core API": [
