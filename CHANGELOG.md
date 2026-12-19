@@ -2,7 +2,7 @@
 
 ## 0.2.0 (2026-12-17)
 
-* Packed compiled host lookup tables, regexes, and `deny_substrings` patterns into a single compressed `@on_load` `:persistent_term` runtime table, keeping generated modules fixed-size and speeding up compilation for large rulesets (~7.6x faster at 78k hosts).
+* Packed compiled host lookup tables, regexes, and `deny_substrings` patterns into a single compressed `@on_load` `:persistent_term` runtime table, keeping generated modules fixed-size and significantly speeding up compilation for large rulesets.
 * Made `:floki` a required dependency and removed conditional Floki compilation guards.
 * Improved parser speed for multi-host blocks and `allow_hosts` validation.
 

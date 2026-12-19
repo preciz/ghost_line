@@ -15,7 +15,7 @@ extraction, and per-host tags and metadata.
 * **Zero runtime state:** No GenServers, no ETS tables, and no caches to warm or
   invalidate. Host lookup tables, compiled regexes, and `deny_substrings`
   patterns are packed into a compressed payload and loaded once on `@on_load`
-  into a versioned `:persistent_term` (compiling 75k+ hosts in under a second),
+  into a versioned `:persistent_term` for fast compilation even on large rulesets,
   while global query cleaners compile to BEAM binary prefix matchers.
 * **Safe literal parser:** Parses `.exs` files with `Code.string_to_quoted!/2`
   without evaluating Elixir code. Invalid regexes, bad CSS selectors, or
@@ -81,7 +81,7 @@ end
 
 host "*.example.org" do
   policy :allow
-  tag :municipality
+  tag :partner
 end
 ```
 
